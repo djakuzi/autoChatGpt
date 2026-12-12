@@ -75,7 +75,7 @@ def audit(archive, folder, revision):
                         findings.append({"path": name, "rule": rule})
     manifest = json.loads(expected["manifest.json"])
     require(manifest.get("manifest_version") == 3, "Expected MV3")
-    require(manifest.get("name") == "ChatForge", "Unexpected public name")
+    require(manifest.get("name") == "ChatForge AI", "Unexpected public name")
     require("host_permissions" not in manifest, "Unexpected required host permissions")
     require(sorted(manifest.get("permissions", [])) == ["activeTab", "alarms", "scripting", "storage"], "Permission set changed")
     require(manifest.get("optional_host_permissions") == ["https://chatgpt.com/*"], "Optional host scope changed")
