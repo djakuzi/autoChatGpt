@@ -1,6 +1,6 @@
 # AGENTS
 
-Входная инструкция для coding agents проекта ChatForge.
+Входная инструкция для coding agents проекта ChatForge AI.
 
 | Путь | Назначение |
 | --- | --- |
