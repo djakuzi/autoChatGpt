@@ -44,12 +44,13 @@ const smartPopupFixture = [
   "globalThis.smartPopup = { calls: [], stored: { settings: DEFAULTS, chatProfiles: {}, smartAttempts: {'chat:test':{state:'reserved',attemptId:'review-1'}} }, status: {mode:'stopped',phase:'Остановлено',reason:'Запуск ещё не выполнялся',route:'/c/test',iterations:0,maxIterations:20,checks:[],logs:[],settings:DEFAULTS} };",
   'const mock = globalThis.smartPopup; mock.stored.savedProfiles = {};',
   "Object.assign(chrome, {storage:{local:{get:async()=>mock.stored},session:{get:async()=>({})},onChanged:{addListener(){}}},scripting:{executeScript:async()=>{}},tabs:{query:async()=>[{id:1,url:'https://chatgpt.com/c/test'}],sendMessage:async(id,message)=>{mock.calls.push(message);if(message.type==='SMART_REVIEW_ATTEMPT'){if(message.expectedRoute!=='/c/test'||message.expectedAttemptId!=='review-1'||message.acknowledged!==true)throw Error('Incorrect review');mock.stored.smartAttempts['chat:test'].state='reviewed';mock.status.reason='Smart Task: попытка проверена вручную.';return {ok:true};}if(message.type==='START'){mock.status={...mock.status,mode:'running',reason:null,phase:'Smart Task: ожидание события',settings:message.settings,smartWaiting:{dueAt:Date.now()+120000,check:1,limit:5}};}return mock.status;}}});",
-  "chrome.runtime={sendMessage:async m=>{mock.calls.push(m);if(m.action==='PROFILE'){if(m.route!==mock.status.route)return {error:'Чат изменился'};mock.stored.chatProfiles[sessionKey(m.route,m.id)]={route:m.route,name:m.name,settings:m.settings};}else if(m.action==='PRESET'){const p=mock.stored.savedProfiles;if(m.remove)delete p[m.name];else if(m.previousName){p[m.name]=p[m.previousName];delete p[m.previousName];}else if(m.createOnly&&Object.hasOwn(p,m.name))return {error:'Профиль уже существует'};else p[m.name]=m.settings;}return {ok:true};}};",
+  "chrome.runtime={sendMessage:async m=>{if(m.type==='PRIVACY_ADMISSION')return {ok:true,revision:0};if(m.type==='GLOBAL_SETTINGS')return {ok:true,revision:0,settings:mock.stored.settings};if(m.type==='MANAGER_DATA')return {ok:true,data:mock.stored};mock.calls.push(m);if(m.action==='PROFILE'){if(m.route!==mock.status.route)return {error:'Чат изменился'};mock.stored.chatProfiles[sessionKey(m.route,m.id)]={route:m.route,name:m.name,settings:m.settings};}else if(m.action==='PRESET'){const p=mock.stored.savedProfiles;if(m.remove)delete p[m.name];else if(m.previousName){p[m.name]=p[m.previousName];delete p[m.previousName];}else if(m.createOnly&&Object.hasOwn(p,m.name))return {error:'Профиль уже существует'};else p[m.name]=m.settings;}return {ok:true};}};",
   "window.addEventListener('load',async()=>{while(document.querySelector('#run-mode').disabled)await new Promise(r=>setTimeout(r,10));document.documentElement.dataset.previewReady='true';});",
 ].join('\n');
 
 const optionsFixture = [
   'chrome.storage = { local: { get: async () => ({ settings: DEFAULTS }), set: async (value) => { globalThis.previewSaved = value.settings; } } };',
+  'let fixtureSettingsRevision = 0; chrome.runtime = { sendMessage: async (m) => { if(m.type!=="GLOBAL_SETTINGS")return {ok:true,revision:0}; if(m.action==="set"){globalThis.previewSaved=m.settings;fixtureSettingsRevision++;}return {ok:true,revision:fixtureSettingsRevision,settings:globalThis.previewSaved||DEFAULTS}; } };',
   "window.addEventListener('load', () => {",
   "  document.querySelector('.advanced').open = true;",
   "  if (new URLSearchParams(location.search).get('state') === 'invalid') {",
@@ -66,7 +67,7 @@ const dashboardFixture = [
   'const fixture = {tabs,sessions,queue:[{id:5}],profiles:{},presets:{},history:[],settings:DEFAULTS,config:{limit:3,stagger:2000}};',
   "const empty = new URLSearchParams(location.search).get('state') === 'empty'; if(empty) Object.assign(fixture,{tabs:[],sessions:{},queue:[]});",
   'const event = {addListener() {}};',
-  "globalThis.managerCalls=[]; Object.assign(chrome,{runtime:{sendMessage:async m=>{managerCalls.push(m);return m.action==='LIST'?fixture:{ok:true}}},permissions:{contains:async()=>true,onAdded:event,onRemoved:event},storage:{onChanged:{addListener(fn){globalThis.managerStorageChanged=fn;}}},tabs:{onCreated:event,onRemoved:event,onUpdated:event}});",
+  "globalThis.managerCalls=[]; Object.assign(chrome,{runtime:{sendMessage:async m=>{if(m.type==='PRIVACY_ADMISSION')return {ok:true,revision:0};managerCalls.push(m);return m.action==='LIST'?fixture:{ok:true}}},permissions:{contains:async()=>true,onAdded:event,onRemoved:event},storage:{onChanged:{addListener(fn){globalThis.managerStorageChanged=fn;}}},tabs:{onCreated:event,onRemoved:event,onUpdated:event}});",
   "window.addEventListener('load', async()=>{while(empty ? document.querySelector('#parallel-limit').value !== '3' : !document.querySelector('.chat-card')) await new Promise(r=>setTimeout(r,10));document.documentElement.dataset.previewReady='true';});",
 ].join('\n');
 
@@ -1052,11 +1053,17 @@ async function main() {
             420,
           );
         await capture(client, build.folder, build.name, 'options', 'ready', theme, 1000, 1100);
+        if (build.name === 'after' && theme === 'light') {
+          await capture(client, build.folder, build.name, 'options', 'store', theme, 1280, 800);
+        }
         await capture(client, build.folder, build.name, 'options', 'invalid', theme, 375, 950);
         if (build.name === 'after')
           await capture(client, build.folder, build.name, 'options', 'compact', theme, 320, 640);
         if (fs.existsSync(path.join(build.folder, 'dashboard.html'))) {
           await capture(client, build.folder, build.name, 'dashboard', 'ready', theme, 1200, 1000);
+          if (build.name === 'after' && theme === 'light') {
+            await capture(client, build.folder, build.name, 'dashboard', 'store', theme, 1280, 800);
+          }
           await capture(client, build.folder, build.name, 'dashboard', 'narrow', theme, 375, 950);
           if (build.name === 'after') {
             await capture(client, build.folder, build.name, 'dashboard', 'empty', theme, 320, 640);

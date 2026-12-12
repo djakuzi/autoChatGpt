@@ -6,26 +6,30 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const puppeteer = require('puppeteer');
+const { prepareDraftRegression } = require('./privacy-regression-fixture.cjs');
 const checkOrchestrator = require('./orchestrator-check.cjs');
 const checkDraft = require('./orchestrator-draft-check.cjs');
 const checkDraftTransport = require('./orchestrator-transport-check.cjs');
 const checkSmartTask = require('./smart-task-browser-check.cjs');
+const checkProtectedOrchestrator = require('./orchestrator-protected-check.cjs');
 
 async function main() {
-  const dist = path.resolve(__dirname, '../dist');
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-native-'));
+  const source = path.resolve(__dirname, '../dist');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-native-'));
+  const profile = path.join(temp, 'profile');
   const output = path.resolve(__dirname, '../artifacts/visual');
   fs.mkdirSync(output, { recursive: true });
-  const options = {
-    headless: false,
-    userDataDir: profile,
-    defaultViewport: null,
-    pipe: true,
-    enableExtensions: [dist],
-    args: ['--no-sandbox', '--window-size=1280,900'],
-  };
   let browser;
   try {
+    const dist = prepareDraftRegression(source, temp);
+    const options = {
+      headless: false,
+      userDataDir: profile,
+      defaultViewport: null,
+      pipe: true,
+      enableExtensions: [dist],
+      args: ['--no-sandbox', '--window-size=1280,900'],
+    };
     browser = await puppeteer.launch(options);
     const workerTarget = await browser.waitForTarget(
       (target) => target.type() === 'service_worker' && target.url().endsWith('/background.js'),
@@ -36,6 +40,34 @@ async function main() {
     const url = new URL(workerTarget.url());
     const origin = url.protocol + '//' + url.host;
     const popupUrl = origin + '/popup.html';
+    const privacy = await browser.newPage();
+    await privacy.goto(origin + '/privacy.html');
+    await privacy.waitForFunction(
+      () =>
+        document.querySelector('#privacy-status')?.textContent ===
+        'Политика ещё не вступила в силу',
+    );
+    assert.equal(await privacy.$eval('#privacy-accept', (node) => node.disabled), true);
+    assert.equal(await privacy.$eval('#privacy-decline', (node) => node.disabled), true);
+    const rejected = await privacy.evaluate(() =>
+      chrome.runtime.sendMessage({
+        type: 'PRIVACY_CONSENT',
+        action: 'decide',
+        decision: 'accepted',
+        version: '0.1',
+        expectedRevision: 0,
+      }),
+    );
+    assert.equal(rejected.ok, false);
+    assert.equal(
+      await worker.evaluate(
+        async () => (await chrome.storage.local.get('privacyConsent')).privacyConsent,
+      ),
+      undefined,
+    );
+    await privacy.screenshot({ path: path.join(output, 'privacy-draft-fixture.png') });
+    await privacy.close();
+    console.log('PRIVACY_DRAFT_FIXTURE draft=blocked storedConsent=false');
     const [tab] = await browser.pages();
     await tab.goto('about:blank');
     for (const theme of ['light', 'dark']) {
@@ -120,14 +152,46 @@ async function main() {
     assert.equal(persisted.recovered, 'running');
     assert.equal(persisted.history, 1);
     console.log('ORCHESTRATOR_RESTART ' + JSON.stringify(persisted));
+    const existing = await browser.newPage();
+    await existing.goto(origin + '/options.html');
+    await existing.waitForFunction(
+      () => document.documentElement.dataset.privacyAccess === 'allowed',
+    );
+    // The restarted worker may suspend; the fixture writes its marker from the open page.
+    await existing.evaluate(() =>
+      chrome.storage.local.set({
+        privacyStopPending: { version: '0.1', decision: 'revoked', expectedRevision: 0 },
+      }),
+    );
+    for (const current of [page, existing]) {
+      await current.waitForFunction(
+        () => document.documentElement.dataset.privacyAccess === 'blocked',
+      );
+      assert.equal(await current.$eval('main', (node) => node.getClientRects().length), 0);
+    }
+    await existing.close();
+    for (const view of ['popup', 'options', 'dashboard', 'orchestrator']) {
+      const blocked = await browser.newPage();
+      await blocked.goto(origin + '/' + view + '.html');
+      await blocked.waitForSelector('.privacy-block', { visible: true });
+      assert.equal(await blocked.$eval('main', (node) => node.getClientRects().length), 0);
+      assert.equal(
+        await blocked.$eval('.privacy-block a', (node) => node.textContent),
+        'Конфиденциальность',
+      );
+      await blocked.screenshot({ path: path.join(output, 'privacy-blocked-' + view + '.png') });
+      await blocked.close();
+    }
+    console.log('PRIVACY_PAGES initialDenied=4 existingHalted=2');
     await page.close();
     await browser.close();
     browser = null;
     await checkDraftTransport(dist);
     await checkSmartTask(dist);
+    await checkProtectedOrchestrator(dist);
   } finally {
     if (browser) await browser.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 main().catch((error) => {

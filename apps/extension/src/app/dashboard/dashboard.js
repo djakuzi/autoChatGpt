@@ -22,6 +22,10 @@
   let loading = false;
   let dirty = false;
   let timer = null;
+  const privacyPage = createPrivacyPage(() => {
+    clearTimeout(timer);
+    dirty = false;
+  });
   const origins = ['https://chatgpt.com/*'];
   const labels = {
     ready: 'Готов к запуску',
@@ -52,7 +56,14 @@
     showUiNotice($('#manager-notice'), text, 'error', 'Все чаты');
   }
   async function request(action, extra = {}) {
-    const result = await chrome.runtime.sendMessage({ type: 'MANAGER', action, ...extra });
+    if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
+    const result = await chrome.runtime.sendMessage({
+      type: 'MANAGER',
+      action,
+      ...extra,
+      privacyRevision: privacyPage.revision(),
+    });
+    if (!privacyPage.active()) throw Error('Обработка данных недоступна.');
     if (!result || result.error) throw Error(result?.error || 'Нет ответа от менеджера.');
     return result;
   }
@@ -119,6 +130,7 @@
   }
   async function openTab(id) {
     try {
+      if (!(await privacyPage.check())) return;
       const tab = await chrome.tabs.update(id, { active: true });
       if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
     } catch {
@@ -334,6 +346,7 @@
     if (!known.length) $('#saved-chats').textContent = 'Нет сохранённых настроек чатов.';
   }
   function refreshLater() {
+    if (!privacyPage.active()) return;
     clearTimeout(timer);
     timer = setTimeout(refresh, 200);
   }
@@ -344,6 +357,7 @@
     }
     loading = true;
     try {
+      if (!(await privacyPage.check())) return;
       permission = await chrome.permissions.contains({ origins });
       const incoming = await request('LIST');
       if ((incoming.revision || 0) < (data.revision || 0)) {
@@ -533,6 +547,7 @@
     }
   }
   $('#grant').addEventListener('click', async () => {
+    if (!privacyPage.active()) return;
     try {
       await chrome.permissions.request({ origins });
       await refresh();
@@ -541,9 +556,9 @@
     }
   });
   $('#refresh').addEventListener('click', refresh);
-  $('#new-chat').addEventListener('click', () =>
-    chrome.tabs.create({ url: 'https://chatgpt.com/' }),
-  );
+  $('#new-chat').addEventListener('click', async () => {
+    if (await privacyPage.check()) await chrome.tabs.create({ url: 'https://chatgpt.com/' });
+  });
   $('#orchestrator').addEventListener('click', () => (location.href = 'orchestrator.html'));
   $('#global-settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
   $('#select-all').addEventListener('change', (event) => {
@@ -625,7 +640,8 @@
       tab ? name(tab) : 'Автоматизация чата',
     );
   }
-  chrome.storage.onChanged.addListener((changes, area) => {
+  chrome.storage.onChanged.addListener(async (changes, area) => {
+    if (!privacyPage.active()) return;
     if (
       area === 'session' &&
       changes.manager?.newValue &&
@@ -639,7 +655,22 @@
       Object.assign(data, changes.manager.newValue);
       render();
     }
-    if (area === 'local' && changes.chatHistory) {
+    if (area === 'local' && changes.managerDataRevision) {
+      try {
+        const stored = await requestManagerData(privacyPage);
+        const previous = data.history[0];
+        data.history = stored.chatHistory;
+        const item = data.history[0];
+        if (item && JSON.stringify(item) !== JSON.stringify(previous)) {
+          const outcome = runOutcome(item);
+          if (outcome !== 'other') notifyRun(item, outcome === 'completed' ? 'success' : 'warning');
+        }
+        renderHistory();
+      } catch {
+        // Refresh will surface a failed repository read without using plaintext fallback.
+      }
+    }
+    if (area === 'local' && changes.chatHistory && privacyPage.revision() === 0) {
       data.history = changes.chatHistory.newValue || [];
       const item = data.history[0];
       if (item && JSON.stringify(item) !== JSON.stringify(changes.chatHistory.oldValue?.[0])) {
@@ -650,7 +681,13 @@
     }
     if (
       area === 'local' &&
-      ['settings', 'managerConfig', 'chatProfiles', 'savedProfiles'].some((key) => changes[key])
+      [
+        'settingsChangeRevision',
+        'managerConfig',
+        'chatProfiles',
+        'savedProfiles',
+        'managerDataRevision',
+      ].some((key) => changes[key])
     )
       refreshLater();
   });

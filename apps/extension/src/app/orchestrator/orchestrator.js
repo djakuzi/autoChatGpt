@@ -21,6 +21,8 @@
   };
   const pageSize = 20;
   let store;
+  let migrationRunner;
+  let migrationStore;
   let projects = [];
   let summaries = [];
   let selectedProjectId = '';
@@ -32,9 +34,23 @@
   let busy = false;
   let autoRunning = false;
   let autoStop = false;
+  let privacyHalted = false;
   let autoPort = null;
   let abortAutoResponse = null;
   const autoLock = 'auto-continue-orchestrator-run';
+  const privacyPage = createPrivacyPage(() => {
+    privacyHalted = true;
+    autoStop = true;
+    abortAutoResponse?.();
+    migrationRunner?.stop();
+    migrationStore?.close();
+    store?.close();
+    projects = summaries = draftNodes = [];
+    selectedTask = editingId = editingVersion = undefined;
+    selectedProjectId = '';
+    clearUiNoticeHistory();
+    $('main').replaceChildren();
+  });
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -58,6 +74,7 @@
   }
 
   function notice(text = '', tone = 'info', contextOverride) {
+    if (privacyHalted) return;
     const context = !$('#project-editor').hidden
       ? $('#editor-title').textContent
       : selectedTask
@@ -71,11 +88,12 @@
   }
 
   async function run(action) {
-    if (!store || busy) return;
+    if (!store || busy || privacyHalted) return;
     busy = true;
     $('main').setAttribute('aria-busy', 'true');
     notice();
     try {
+      if (!(await privacyPage.check())) return;
       await action();
     } catch (error) {
       notice('Ошибка: ' + error.message, 'error');
@@ -431,14 +449,20 @@
   }
 
   async function selectTask(id) {
+    if (!(await privacyPage.check())) return;
     const previous = selectedTask;
-    selectedTask = id ? await store.task(id) : null;
+    const task = id ? await store.task(id) : null;
+    if (!privacyPage.active()) return;
+    selectedTask = task;
     renderTaskList();
     renderTask(previous);
   }
 
   async function refresh() {
-    projects = await store.projects();
+    if (!(await privacyPage.check())) return;
+    const loadedProjects = await store.projects();
+    if (!privacyPage.active()) return;
+    projects = loadedProjects;
     if (!project()) selectedProjectId = projects[0]?.id || '';
     const select = $('#project-select');
     select.replaceChildren();
@@ -446,7 +470,10 @@
     for (const item of projects) select.append(selectOption(item.id, item.name));
     select.value = selectedProjectId;
     select.disabled = !projects.length;
-    summaries = selectedProjectId ? await store.tasks(selectedProjectId) : [];
+    if (!(await privacyPage.check())) return;
+    const loadedSummaries = selectedProjectId ? await store.tasks(selectedProjectId) : [];
+    if (!privacyPage.active()) return;
+    summaries = loadedSummaries;
     const current =
       summaries.find((item) => item.id === selectedTask?.id) ||
       summaries.find((item) => item.state !== 'queued' && !orchestratorTerminal(item.state)) ||
@@ -594,7 +621,9 @@
     renderTaskList();
   });
   async function currentRunningTask() {
+    if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
     const current = await store.task(selectedTask.id);
+    if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
     if (current.step !== selectedTask.step || current.state !== 'running') {
       await refresh();
       throw Error('Состояние задачи изменилось. Проверьте текущий этап.');
@@ -608,10 +637,11 @@
   }
 
   function ensureAutoRunning() {
-    if (autoStop) throw Error('Автоматическая передача остановлена.');
+    if (autoStop || privacyHalted) throw Error('Автоматическая передача остановлена.');
   }
 
   async function autoChatTab(task) {
+    if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
     ensureAutoRunning();
     let tab = orchestratorFindTab(task, await chrome.tabs.query({ url: 'https://chatgpt.com/*' }));
     if (!tab) tab = await chrome.tabs.create({ url: orchestratorNode(task).chatUrl });
@@ -680,17 +710,20 @@
 
   async function executeAutoTask(id) {
     let raw = '';
+    if (privacyHalted) throw Error('Обработка данных остановлена.');
     autoRunning = true;
     autoStop = false;
     renderTask(selectedTask);
     try {
-      while (!autoStop) {
+      while (!autoStop && !privacyHalted) {
+        if (!(await privacyPage.check())) break;
         const task = await store.task(id);
         if (task.state !== 'running') break;
         if (orchestratorNeedsPreflight(task)) await store.checkPreflight(id, task.step);
         const current = await store.task(id);
         const tabId = await autoChatTab(current);
         ensureAutoRunning();
+        if (!(await privacyPage.check())) break;
         const token = crypto.randomUUID();
         const claimed = await store.claimAutoTurn(id, current.step, token);
         raw = '';
@@ -698,13 +731,14 @@
           ensureAutoRunning();
           notice(orchestratorNode(claimed).name + ': ожидание ответа, шаг ' + claimed.step);
           raw = await autoResponse(tabId, claimed);
+          if (!(await privacyPage.check())) break;
           ensureAutoRunning();
           const next = await store.accept(id, raw, token);
           raw = '';
           if (!autoStop && next.state === 'awaiting_verification' && next.config.githubRepo)
             await store.verifyGitHub(id, next.step);
         } finally {
-          await store.finishAutoTurn(id, token);
+          if (!privacyHalted) await store.finishAutoTurn(id, token);
         }
         await refresh();
       }
@@ -714,7 +748,7 @@
       autoPort?.disconnect();
       autoPort = null;
       await refresh();
-      if (raw && selectedTask?.id === id && selectedTask.state === 'running')
+      if (!privacyHalted && raw && selectedTask?.id === id && selectedTask.state === 'running')
         $('#handoff-result').value = raw;
     }
   }
@@ -975,14 +1009,130 @@
   );
   $('#artifact-select').addEventListener('change', renderArtifact);
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.settings) applyTheme(changes.settings.newValue?.theme);
+    if (area === 'local' && changes.settingsChangeRevision && privacyPage.active()) {
+      requestGlobalSettings(privacyPage)
+        .then((value) => {
+          if (privacyPage.active()) applyTheme(value.settings.theme);
+        })
+        .catch(() => notice('Не удалось обновить тему. Откройте страницу заново.', 'warning'));
+    }
   });
 
+  function workerStore(revision) {
+    let closed = false;
+    async function call(operation, args) {
+      if (closed || !(await privacyPage.check()) || privacyPage.revision() !== revision || closed)
+        throw Error('Обработка данных недоступна.');
+      const response = await chrome.runtime.sendMessage({
+        type: 'ORCHESTRATOR_DATA',
+        privacyRevision: revision,
+        operation,
+        args,
+      });
+      if (closed || !(await privacyPage.check()) || privacyPage.revision() !== revision || closed)
+        throw Error('Обработка данных остановлена.');
+      if (response?.ok !== true) {
+        if (operation === 'migrationAdvance')
+          throw Object.assign(Error('Не удалось продолжить перенос.'), { code: response?.code });
+        throw Error(response?.reason || 'Не удалось выполнить операцию Orchestrator.');
+      }
+      return response.result;
+    }
+    const operations = [
+      'migrationAdvance',
+      'projects',
+      'tasks',
+      'task',
+      'saveProject',
+      'enqueue',
+      'startNext',
+      'checkPreflight',
+      'claimAutoTurn',
+      'finishAutoTurn',
+      'accept',
+      'verify',
+      'verifyGitHub',
+      'recover',
+      'replaceSession',
+      'cancel',
+      'removeTask',
+      'removeProject',
+    ];
+    return Object.freeze({
+      ...Object.fromEntries(operations.map((name) => [name, (...args) => call(name, args)])),
+      close: () => (closed = true),
+    });
+  }
+
+  $('#migration-retry').addEventListener('click', () => location.reload());
+
+  async function prepareProtectedStore(revision) {
+    const panel = $('#migration-panel');
+    const status = $('#migration-status');
+    panel.hidden = false;
+    $('#refresh').disabled = true;
+    const candidate = workerStore(revision);
+    migrationStore = candidate;
+    const labels = {
+      copying: 'Переносим данные в зашифрованное хранилище…',
+      verifying: 'Проверяем целостность перенесённых данных…',
+      cleaning: 'Удаляем проверенные исходные записи…',
+      ready: 'Открываем защищённое хранилище…',
+    };
+    migrationRunner = createOrchestratorMigrationRunner({
+      privacyPage,
+      revision,
+      advance: () => candidate.migrationAdvance(),
+      report: (phase) => {
+        status.textContent = labels[phase];
+      },
+    });
+    try {
+      if (!(await migrationRunner.run()) || !(await privacyPage.check())) return;
+      store = candidate;
+      busy = true;
+      await refresh();
+      if (!(await privacyPage.check())) return;
+      panel.hidden = true;
+      $('#refresh').disabled = false;
+      $('#new-project').disabled = false;
+    } catch (error) {
+      candidate.close();
+      store = undefined;
+      if (!(await privacyPage.check())) return;
+      const failure = orchestratorMigrationFailure(error?.code);
+      status.textContent = failure.message;
+      $('#migration-retry').hidden = !failure.retry;
+    } finally {
+      busy = false;
+      migrationRunner?.stop();
+      if (store !== candidate) candidate.close();
+      migrationStore = undefined;
+    }
+  }
+
   async function init() {
-    applyTheme((await chrome.storage.local.get('settings')).settings?.theme);
-    store = await openOrchestratorStore();
+    if (!(await privacyPage.check())) return;
+    const stored = await requestGlobalSettings(privacyPage);
+    if (!(await privacyPage.check())) return;
+    applyTheme(stored.settings?.theme);
+    const revision = privacyPage.revision();
+    if (revision === 0) {
+      const flags = await chrome.storage.local.get('orchestratorVaultState');
+      if (flags.orchestratorVaultState !== undefined)
+        throw Error('Protected Orchestrator cannot use preview');
+      if (!(await privacyPage.check())) return;
+      store = await openOrchestratorStore();
+    } else {
+      await prepareProtectedStore(revision);
+      return;
+    }
+    if (!privacyPage.active()) {
+      store.close();
+      return;
+    }
     await refresh();
-    $('#new-project').disabled = false;
+    if (privacyPage.active()) $('#new-project').disabled = false;
   }
   init().catch((error) => notice('Не удалось открыть хранилище: ' + error.message, 'error'));
 })();

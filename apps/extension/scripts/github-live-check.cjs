@@ -6,11 +6,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const puppeteer = require('puppeteer');
+const { prepareDraftRegression } = require('./privacy-regression-fixture.cjs');
 
-// Historical, public, immutable release. Never read or transmit a user's stored tasks.
+// Historical public release, queried from a disposable legacy regression fixture.
+// This is not a production consent or network-boundary test.
 const fixture = {
   config: {
-    githubRepo: 'djakuzi/autoChatGpt',
+    githubRepo: 'djakuzi/ChatForgeAI',
     githubWorkflows: ['verify.yml', 'visual-verify.yml'],
   },
   releaseTag: '3.1.1',
@@ -20,10 +22,12 @@ const fixture = {
 };
 
 async function main() {
-  const dist = path.resolve(__dirname, '../dist');
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-github-live-'));
+  const source = path.resolve(__dirname, '../dist');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-github-live-'));
+  const profile = path.join(temp, 'profile');
   let browser;
   try {
+    const dist = prepareDraftRegression(source, temp);
     browser = await puppeteer.launch({
       headless: false,
       userDataDir: profile,
@@ -52,7 +56,7 @@ async function main() {
     await page.close();
   } finally {
     if (browser) await browser.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 

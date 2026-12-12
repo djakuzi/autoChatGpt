@@ -58,7 +58,9 @@ function fixture(fakeClock = false) {
     retryPresent = false,
     retryChangesState = true,
     retryClicks = 0,
-    noticeText = '';
+    noticeText = '',
+    noticeUrgent = true,
+    challengePresent = false;
   const sel = { removeAllRanges() {}, addRange() {} };
   const base = { isConnected: true, getClientRects: () => [1], closest: () => null };
   const editor = {
@@ -103,6 +105,7 @@ function fixture(fakeClock = false) {
   };
   const notice = {
     ...base,
+    matches: () => noticeUrgent,
     get innerText() {
       return noticeText;
     },
@@ -154,18 +157,26 @@ function fixture(fakeClock = false) {
           ? [button]
           : [],
   };
+  let domReads = 0;
   const doc = {
     documentElement: {},
     activeElement: null,
-    querySelector: (s) => (s === '[data-app-shell-active-page]' ? null : null),
-    querySelectorAll: (s) =>
-      s === 'form[data-chatgpt-composer]'
+    querySelector: () => {
+      domReads++;
+      return null;
+    },
+    querySelectorAll: (s) => {
+      domReads++;
+      return s === 'form[data-chatgpt-composer]'
         ? [form]
         : s === '[data-chatgpt-conversation-selection-target]'
           ? [thread]
           : s.includes('[role="alert"]') && noticeText
             ? [notice]
-            : [],
+            : s.includes('iframe[title*=') && challengePresent
+              ? [base]
+              : [];
+    },
     createRange: () => ({ selectNodeContents() {}, collapse() {} }),
     execCommand(cmd, _b, txt) {
       if (cmd === 'insertText') value = txt;
@@ -182,6 +193,9 @@ function fixture(fakeClock = false) {
     disconnect() {}
   }
   let leaseHandler;
+  let privacyRevision = 0;
+  let privacyHandler;
+  let privacyChanged;
   const c = vm.createContext({
     console,
     document: doc,
@@ -225,8 +239,17 @@ function fixture(fakeClock = false) {
         getURL: (file) => 'chrome-extension://fixture-extension/' + file,
         getManifest: () => ({}),
         onMessage: { addListener: (fn) => (runtime.listener = fn) },
-        sendMessage: async (message) => (leaseHandler ? leaseHandler(message) : { ok: true }),
+        sendMessage: async (message) => {
+          if (message.type === 'PRIVACY_ADMISSION') {
+            if (privacyHandler) return privacyHandler(message);
+            return privacyRevision === null
+              ? { ok: false }
+              : { ok: true, revision: privacyRevision };
+          }
+          return leaseHandler ? leaseHandler(message) : { ok: true };
+        },
       },
+      storage: { onChanged: { addListener: (fn) => (privacyChanged = fn) } },
     },
   });
   vm.runInContext(shared, c);
@@ -300,8 +323,12 @@ function fixture(fakeClock = false) {
       retryPresent = v;
       retryChangesState = changesState;
     },
-    setNotice(v) {
+    setNotice(v, urgent = true) {
       noticeText = v;
+      noticeUrgent = urgent;
+    },
+    setChallenge(v) {
+      challengePresent = v;
     },
     get retryClicks() {
       return retryClicks;
@@ -309,12 +336,22 @@ function fixture(fakeClock = false) {
     get clicks() {
       return clicks;
     },
+    get domReads() {
+      return domReads;
+    },
     sent,
     get value() {
       return value;
     },
     setLeaseHandler(handler) {
       leaseHandler = handler;
+    },
+    setPrivacyHandler(handler) {
+      privacyHandler = handler;
+    },
+    setPrivacyRevision(revision, notify = false) {
+      privacyRevision = revision;
+      if (notify) privacyChanged({ privacyStopPending: { newValue: {} } }, 'local');
     },
     event: (n, e) => events[n]?.(e),
   };
@@ -979,6 +1016,7 @@ test('Smart Task retries one identified failed generation only after its recover
   f.advanceTime(9999);
   assert.equal(f.retryClicks, 0);
   f.advanceTime(1);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.retryClicks, 1);
   f.setRetryPresent(false);
   f.setNotice('');
@@ -997,10 +1035,12 @@ test('Smart Task never repeats an unconfirmed retry or bypasses a service limit'
   await settleSmart(f);
   f.setBody('');
   f.setRetryPresent(true, false);
+  f.setNotice('Network error.');
   f.setState('error');
   f.tick();
   await settleSmart(f);
   f.advanceTime(10000);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.retryClicks, 1);
   f.advanceTime(3000);
   assert.match((await f.message('STATUS')).reason, /Повторная генерация не подтверждена/);
@@ -1016,6 +1056,110 @@ test('Smart Task never repeats an unconfirmed retry or bypasses a service limit'
   g.advanceTime(60000);
   assert.equal((await g.message('STATUS')).mode, 'stopped');
   assert.equal(g.retryClicks, 0);
+});
+
+test('Smart Task stops on explicit challenge and authentication notices', async () => {
+  for (const notice of [
+    'CAPTCHA required',
+    'Verify you are human',
+    'Security check',
+    'Sign in again',
+    'Session expired',
+    'Authentication required',
+    'Too many requests',
+    'Quota exceeded',
+    'Подтвердите, что вы человек',
+    'Войдите снова',
+  ]) {
+    const f = fixture(true);
+    await f.message('START', { automationMode: 'smart', delay: 0 });
+    await settleSmart(f);
+    f.setBody('');
+    f.setRetryPresent(true);
+    f.setNotice(notice);
+    f.setState('error');
+    f.tick();
+    f.advanceTime(60000);
+    assert.equal((await f.message('STATUS')).mode, 'stopped', notice);
+    assert.equal(f.retryClicks, 0, notice);
+    assert.equal(f.clicks, 1, notice);
+  }
+});
+
+test('Smart Task does not retry unknown or ambiguous failures', async () => {
+  for (const notice of [
+    '',
+    'Unrecognized service warning',
+    'Something went wrong',
+    'Error generating a response',
+  ]) {
+    const f = fixture(true);
+    await f.message('START', { automationMode: 'smart', delay: 0 });
+    await settleSmart(f);
+    f.setBody('');
+    f.setRetryPresent(true);
+    f.setNotice(notice);
+    f.setState('error');
+    f.tick();
+    f.advanceTime(60000);
+    assert.equal((await f.message('STATUS')).mode, 'stopped', notice);
+    assert.equal(f.retryClicks, 0, notice);
+    assert.equal(f.clicks, 1, notice);
+  }
+});
+
+test('Classic stops on unknown urgent notices but not unrelated status text', async () => {
+  const f = fixture();
+  await f.message('START', { delay: 0 });
+  f.setNotice('Unrecognized service warning');
+  f.tick();
+  assert.equal((await f.message('STATUS')).mode, 'stopped');
+  assert.equal(f.clicks, 0);
+  const g = fixture();
+  await g.message('START', { delay: 0 });
+  g.setNotice('Ordinary status update', false);
+  g.tick();
+  assert.equal((await g.message('STATUS')).mode, 'running');
+  assert.equal(g.clicks, 0);
+  await g.message('STOP');
+});
+
+test('visible challenge or sign-in control blocks a new run', async () => {
+  const f = fixture(true);
+  f.setChallenge(true);
+  const status = await f.message('START', { delay: 0 });
+  assert.equal(status.mode, 'stopped');
+  assert.equal(f.clicks, 0);
+});
+
+test('visible challenge cancels Classic without sending', async () => {
+  const f = fixture(true);
+  await f.message('START', { delay: 0 });
+  f.setChallenge(true);
+  f.tick();
+  assert.equal((await f.message('STATUS')).mode, 'stopped');
+  f.setChallenge(false);
+  f.advanceTime(60000);
+  assert.equal(f.clicks, 0);
+});
+
+test('challenge appearing during Retry delay prevents the scheduled retry', async () => {
+  const f = fixture(true);
+  await f.message('START', { automationMode: 'smart', delay: 0 });
+  await settleSmart(f);
+  f.setBody('');
+  f.setRetryPresent(true);
+  f.setNotice('Network error.');
+  f.setState('error');
+  f.tick();
+  await settleSmart(f);
+  assert.equal((await f.message('STATUS')).technicalRecovery.reason, 'Ошибка генерации');
+  f.setChallenge(true);
+  f.tick();
+  f.advanceTime(60000);
+  assert.equal((await f.message('STATUS')).mode, 'stopped');
+  assert.equal(f.retryClicks, 0);
+  assert.equal(f.clicks, 1);
 });
 
 test('Smart Task recovery has a fixed budget and respects explicit stop', async () => {
@@ -1038,6 +1182,7 @@ test('Smart Task recovery has a fixed budget and respects explicit stop', async 
   await settleSmart(g);
   g.setBody('');
   g.setRetryPresent(true);
+  g.setNotice('Network error.');
   g.setState('error');
   g.tick();
   await g.message('STOP');
@@ -1213,6 +1358,7 @@ test('Smart Task waits for checkpoint invalidation before retrying a failed turn
   await settleSmart(f);
   f.setBody('');
   f.setRetryPresent(true);
+  f.setNotice('Network error.');
   f.setState('error');
   f.tick();
   await settleSmart(f);
@@ -1223,6 +1369,7 @@ test('Smart Task waits for checkpoint invalidation before retrying a failed turn
   await settleSmart(f);
   assert.equal((await f.message('STATUS')).technicalRecovery.reason, 'Ошибка генерации');
   f.advanceTime(10000);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.retryClicks, 1);
   await f.message('STOP');
 });
@@ -1275,4 +1422,142 @@ test('Smart Task disabled completion follows explicit pause policy', async () =>
   assert.equal(status.mode, 'paused');
   assert.equal(f.clicks, 1);
   await f.message('STOP');
+});
+
+test('content admission denies a fresh command before accessing the chat', async () => {
+  const f = fixture();
+  f.setPrivacyRevision(null);
+  const reads = f.domReads;
+  const denied = await f.message('STATUS');
+  assert.equal(denied.rejected, true);
+  assert.equal(denied.checks, undefined);
+  assert.equal(denied.settings, undefined);
+  assert.equal((await f.message('START', { delay: 0 })).rejected, true);
+  assert.equal(f.domReads, reads);
+  assert.equal(f.clicks, 0);
+});
+
+test('a consent change stops a live controller and a later revision does not revive it', async () => {
+  const f = fixture();
+  assert.equal((await f.message('START', { delay: 1000 })).mode, 'running');
+  f.setState('in_progress');
+  f.tick();
+  f.setPrivacyRevision(null, true);
+  f.setState('complete');
+  f.tick();
+  f.setPrivacyRevision(2);
+  assert.equal((await f.message('RESUME')).rejected, true);
+  assert.equal((await f.message('START', { delay: 0 })).rejected, true);
+  assert.equal(f.clicks, 0);
+});
+
+test('content rejects a changed consent revision even without a storage event', async () => {
+  const f = fixture();
+  assert.equal((await f.message('STATUS')).mode, 'stopped');
+  f.setPrivacyRevision(1);
+  assert.equal((await f.message('START', { delay: 0 })).rejected, true);
+  assert.equal(f.clicks, 0);
+});
+
+test('Classic checks consent again immediately before submitting a prepared message', async () => {
+  const f = fixture();
+  f.setSendEnabled(false);
+  await f.message('START', { delay: 0 });
+  f.setState('in_progress');
+  f.tick();
+  f.setState('complete');
+  f.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.value, 'Дальше');
+  f.setPrivacyRevision(null);
+  f.setSendEnabled(true);
+  f.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.clicks, 0);
+  assert.equal(f.value, '');
+  assert.equal((await f.message('STATUS')).rejected, true);
+});
+
+test('Smart Task retains a reservation when final admission is denied', async () => {
+  const f = fixture();
+  const journal = [];
+  f.setLeaseHandler(async (message) => {
+    journal.push(message.type);
+    if (message.type === 'SMART_ATTEMPT_RESERVE') f.setPrivacyRevision(null);
+    return { ok: true };
+  });
+  await f.message('START', { automationMode: 'smart', delay: 0 });
+  await settleSmart(f);
+  assert.equal(f.clicks, 0);
+  assert.equal(journal.filter((type) => type === 'SMART_ATTEMPT_RESERVE').length, 1);
+  assert.ok(!journal.includes('SMART_ATTEMPT_CONFIRM'));
+  assert.ok(!journal.includes('SMART_CHECKPOINT_CLEAR'));
+  assert.equal((await f.message('START', { automationMode: 'smart' })).rejected, true);
+});
+
+test('a late final admission reply cannot submit after stop or a user draft edit', async () => {
+  for (const edit of [false, true]) {
+    const f = fixture();
+    f.setSendEnabled(false);
+    await f.message('START', { delay: 0 });
+    f.setState('in_progress');
+    f.tick();
+    f.setState('complete');
+    f.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    let release;
+    f.setPrivacyHandler(() => new Promise((resolve) => (release = resolve)));
+    f.setSendEnabled(true);
+    f.tick();
+    assert.equal(typeof release, 'function');
+    assert.equal(f.clicks, 0);
+    f.setPrivacyHandler(null);
+    if (edit) {
+      f.setValue('User draft');
+      f.event('beforeinput', { isTrusted: true, target: { closest: () => true } });
+    } else await f.message('STOP');
+    release({ ok: true, revision: 0 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.clicks, 0);
+    assert.equal(f.value, edit ? 'User draft' : '');
+  }
+});
+
+test('technical retry checks current consent after the recovery delay', async () => {
+  const f = fixture(true);
+  await f.message('START', { automationMode: 'smart', delay: 0 });
+  await settleSmart(f);
+  f.setBody('');
+  f.setRetryPresent(true);
+  f.setNotice('Network error.');
+  f.setState('error');
+  f.tick();
+  await settleSmart(f);
+  f.setPrivacyRevision(null);
+  f.advanceTime(10000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.retryClicks, 0);
+  assert.equal((await f.message('STATUS')).rejected, true);
+});
+
+test('a missing final admission reply times out without submitting', async () => {
+  const f = fixture(true);
+  f.setSendEnabled(false);
+  await f.message('START', { delay: 0, uiTimeout: 3000 });
+  f.setState('in_progress');
+  f.tick();
+  f.setState('complete');
+  f.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  let release;
+  f.setPrivacyHandler(() => new Promise((resolve) => (release = resolve)));
+  f.setSendEnabled(true);
+  f.tick();
+  assert.equal(typeof release, 'function');
+  f.advanceTime(3000);
+  f.setPrivacyHandler(null);
+  release({ ok: true, revision: 0 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.clicks, 0);
+  assert.equal((await f.message('STATUS')).mode, 'stopped');
 });

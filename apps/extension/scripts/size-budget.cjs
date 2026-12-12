@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
-const MAX_DIST = 500 * 1024;
-const MAX_ZIP = 100 * 1024;
+const MAX_DIST = 1500 * 1024;
+const MAX_ZIP = 360 * 1024;
 const allowed = new Set([
   'manifest.json',
   'background.js',
@@ -15,6 +15,10 @@ const allowed = new Set([
   'options.js',
   'dashboard.html',
   'dashboard.js',
+  'privacy.html',
+  'privacy.js',
+  'privacy-page.js',
+  'privacy.css',
   'orchestrator.html',
   'orchestrator.js',
   'orchestrator-model.js',

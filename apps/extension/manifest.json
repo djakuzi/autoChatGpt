@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "ChatGPT Auto Continue",
+  "name": "ChatForge",
   "version": "4.3.0",
-  "description": "Продолжает текущий диалог ChatGPT после завершения ответа.",
+  "description": "Управление диалогами ChatGPT: продолжение, отслеживание задач и координация нескольких чатов.",
   "permissions": ["activeTab", "alarms", "scripting", "storage"],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "ChatGPT Auto Continue",
+    "default_title": "ChatForge",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

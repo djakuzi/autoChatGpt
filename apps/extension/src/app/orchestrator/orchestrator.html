@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AI Orchestrator (Beta) · Auto Continue</title>
+    <title>AI Orchestrator (Beta) · ChatForge</title>
     <link rel="stylesheet" href="ui.css" />
   </head>
   <body class="dashboard orchestrator">
@@ -11,7 +11,7 @@
       <aside class="workspace-sidebar">
         <div class="settings-brand">
           <img src="icons/icon-32.png" width="24" height="24" alt="" />
-          <span>Auto Continue</span>
+          <span>ChatForge</span>
         </div>
         <nav class="workspace-nav" aria-label="Основная навигация">
           <button id="dashboard" class="button" type="button">
@@ -42,6 +42,23 @@
           Бета-версия: ручная передача или явный автоматический запуск. Не закрывайте эту страницу
           во время цепочки. Автоматизация допустима только при наличии разрешения сервиса.
         </p>
+        <section
+          id="migration-panel"
+          class="manager-panel"
+          hidden
+          aria-labelledby="migration-title"
+        >
+          <h2 id="migration-title">Подготовка защищённого хранилища</h2>
+          <p id="migration-status" role="status" aria-live="polite">
+            Проверяем состояние локальных данных…
+          </p>
+          <p>
+            При закрытии страницы перенос продолжится с сохранённого этапа при следующем открытии.
+          </p>
+          <button id="migration-retry" class="button button-secondary" type="button" hidden>
+            Повторить
+          </button>
+        </section>
         <section class="manager-panel project-panel" aria-labelledby="projects-title">
           <div class="manager-section-heading">
             <div>

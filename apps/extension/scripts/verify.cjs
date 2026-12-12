@@ -42,7 +42,13 @@ for (const file of [
   assert.ok(file && fs.existsSync(path.join(dist, file)), `Missing extension file: ${file}`);
 assert.deepEqual(manifest.optional_host_permissions, ['https://chatgpt.com/*']);
 assert.equal(manifest.host_permissions, undefined);
-for (const file of ['popup.html', 'options.html', 'dashboard.html', 'orchestrator.html']) {
+for (const file of [
+  'popup.html',
+  'options.html',
+  'dashboard.html',
+  'orchestrator.html',
+  'privacy.html',
+]) {
   const html = fs.readFileSync(path.join(dist, file), 'utf8');
   for (const match of html.matchAll(/(?:src|href)="([^"#]+)"/g))
     assert.ok(fs.existsSync(path.join(dist, match[1])), `Missing resource: ${file} → ${match[1]}`);

@@ -7,6 +7,7 @@
   let timer = null;
   let timerAt = null;
   let alarmKnown = false;
+  let privacyStopping = false;
   function serial(fn) {
     const result = chain.then(fn, fn);
     chain = result.catch(() => {});
@@ -28,16 +29,11 @@
     await chrome.storage.session.set({ manager: state });
   }
   async function preferences() {
-    const data = await chrome.storage.local.get([
-      'managerConfig',
-      'settings',
-      'chatProfiles',
-      'chatHistory',
-      'savedProfiles',
-    ]);
+    const data = await globalThis.managerStorage.get();
+    const { settings } = await globalThis.globalSettingsAccess.get();
     return {
       config: managerConfig(data.managerConfig),
-      settings: data.settings || {},
+      settings,
       profiles: data.chatProfiles || {},
       presets: data.savedProfiles || {},
       history: data.chatHistory || [],
@@ -129,7 +125,7 @@
     if (previous && activeMode(previous.mode) && next.mode === 'stopped') {
       const { history } = await preferences();
       history.unshift({ ...next, route: previous.route, endedAt: next.endedAt ?? Date.now() });
-      await chrome.storage.local.set({ chatHistory: history.slice(0, 50) });
+      await globalThis.managerStorage.set({ chatHistory: history.slice(0, 50) });
     }
     const previousKey = sessionKey(previous?.route, id);
     const nextKey = sessionKey(next.route, id);
@@ -145,7 +141,7 @@
       const { profiles } = await preferences();
       if (!Object.hasOwn(profiles, nextKey)) {
         profiles[nextKey] = { ...temporary, route: next.route };
-        await chrome.storage.local.set({
+        await globalThis.managerStorage.set({
           chatProfiles: Object.fromEntries(Object.entries(profiles).slice(-200)),
         });
       }
@@ -156,9 +152,10 @@
     return true;
   }
   async function arm(state) {
+    if (privacyStopping || !(await globalThis.privacyAdmission.authorize())) return;
     if (!state.queue.length && alarmKnown && timerAt === null) return;
     const config = state.queue.length
-      ? managerConfig((await chrome.storage.local.get('managerConfig')).managerConfig)
+      ? managerConfig((await globalThis.managerStorage.get()).managerConfig)
       : null;
     const candidate = config && queueCandidate(state.queue, state.sessions, config.limit);
     const when = candidate ? state.nextAt : null;
@@ -179,7 +176,14 @@
     }, delay);
   }
   async function pump() {
+    const revision = await globalThis.privacyAdmission.capture();
+    if (privacyStopping || revision === null) return;
     const state = await load();
+    const currentQueue = state.queue.filter((item) => item.privacyRevision === revision);
+    if (currentQueue.length !== state.queue.length) {
+      state.queue = currentQueue;
+      await save(state);
+    }
     const prefs = await preferences();
     const item = queueCandidate(state.queue, state.sessions, prefs.config.limit);
     if (!item || Date.now() < state.nextAt) {
@@ -196,6 +200,8 @@
       await target(item.id, item.route);
       await connect(item.id);
       await target(item.id, item.route);
+      if (privacyStopping || !(await globalThis.privacyAdmission.authorize(revision)))
+        throw Error('Обработка данных остановлена.');
       const status = await send(item.id, 'START', {
         expectedRoute: item.route,
         settings: item.settings,
@@ -272,17 +278,24 @@
     await arm(state);
     return {
       ...prefs,
-      history: (await chrome.storage.local.get('chatHistory')).chatHistory || [],
+      history: (await globalThis.managerStorage.get()).chatHistory || [],
       tabs: available,
       ...state,
     };
   }
   async function command(message) {
+    const revision = await globalThis.privacyAdmission.capture();
+    if (
+      privacyStopping ||
+      revision === null ||
+      (message.privacyRevision ?? (revision === 0 ? 0 : null)) !== revision
+    )
+      throw Error('Обработка данных остановлена.');
     const state = await load();
     const prefs = await preferences();
     if (message.action === 'LIST') return list();
     if (message.action === 'CONFIG') {
-      await chrome.storage.local.set({ managerConfig: managerConfig(message.config) });
+      await globalThis.managerStorage.set({ managerConfig: managerConfig(message.config) });
     } else if (message.action === 'PROFILE') {
       const tab = await target(message.id, message.route);
       const key = sessionKey(chatRoute(tab.url), message.id);
@@ -303,7 +316,9 @@
         };
       if (key.startsWith('chat:')) {
         const entries = Object.entries(profiles);
-        await chrome.storage.local.set({ chatProfiles: Object.fromEntries(entries.slice(-200)) });
+        await globalThis.managerStorage.set({
+          chatProfiles: Object.fromEntries(entries.slice(-200)),
+        });
       } else {
         state.tempProfiles = Object.fromEntries(Object.entries(profiles).slice(-100));
       }
@@ -311,7 +326,7 @@
       if (typeof message.key !== 'string' || !message.key.startsWith('chat:'))
         throw Error('Некорректный чат.');
       delete prefs.profiles[message.key];
-      await chrome.storage.local.set({ chatProfiles: prefs.profiles });
+      await globalThis.managerStorage.set({ chatProfiles: prefs.profiles });
     } else if (message.action === 'PRESET') {
       const name = String(message.name || '')
         .trim()
@@ -345,7 +360,7 @@
           writable: true,
         });
       }
-      await chrome.storage.local.set({
+      await globalThis.managerStorage.set({
         savedProfiles: Object.fromEntries(Object.entries(prefs.presets).slice(-30)),
       });
     } else if (message.action === 'START') {
@@ -376,7 +391,7 @@
         const error = validateSettings(settings);
         if (error) throw Error(error);
         if (state.queue.length >= 100) throw Error('Очередь заполнена.');
-        state.queue.push({ id, route: tab.route, settings });
+        state.queue.push({ id, route: tab.route, settings, privacyRevision: revision });
       }
     } else if (['PAUSE', 'RESUME', 'STOP', 'STOP_ALL'].includes(message.action)) {
       const type = message.action === 'STOP_ALL' ? 'STOP' : message.action;
@@ -386,11 +401,15 @@
           : [...new Set(message.ids || [])];
       if (message.action === 'STOP_ALL') state.queue = [];
       else if (type === 'STOP') state.queue = state.queue.filter((item) => !ids.includes(item.id));
+      if (type !== 'STOP' && !(await globalThis.privacyAdmission.authorize(revision)))
+        throw Error('Обработка данных остановлена.');
       await save(state);
       for (const id of ids) {
         const session = state.sessions[id];
         if (!session || !activeMode(session.mode)) continue;
         try {
+          if (type !== 'STOP' && !(await globalThis.privacyAdmission.authorize(revision)))
+            throw Error('Обработка данных остановлена.');
           const status = await send(
             id,
             type,
@@ -408,15 +427,64 @@
       const status = await send(tab.id, 'STATUS');
       return { logs: (status?.logs || []).slice(-1000) };
     } else if (message.action === 'CLEAR_HISTORY') {
-      await chrome.storage.local.set({ chatHistory: [] });
+      await globalThis.managerStorage.set({ chatHistory: [] });
     } else throw Error('Неизвестная команда.');
     await save(state);
     await arm(state);
     return { ok: true };
   }
+  // Drain the manager's own serialization before stopping controllers. Never hold the
+  // lease mutex across tab messages. No automatic rearm after a privacy stop.
+  globalThis.drainPrivacyManager = () => {
+    privacyStopping = true;
+    return serial(async () => {
+      const state = await load();
+      state.queue = [];
+      state.nextAt = 0;
+      await save(state);
+      clearTimeout(timer);
+      timer = timerAt = null;
+      await chrome.alarms.clear(alarm);
+      alarmKnown = true;
+      return Object.entries(state.sessions)
+        .filter(([, session]) => activeMode(session.mode))
+        .map(([id]) => Number(id));
+    });
+  };
+  // No scheduling, profile deletion or history writes during denied-state cleanup.
+  globalThis.resetPrivacyManager = () =>
+    serial(async () => {
+      if (!privacyStopping) return false;
+      const state = await load();
+      if (state.queue.length) return false;
+      for (const [id, session] of Object.entries(state.sessions)) {
+        if (!activeMode(session.mode)) continue;
+        state.sessions[id] = summary({
+          ...session,
+          mode: 'stopped',
+          phase: 'Остановлено',
+          stateCode: 'stopped',
+          stopCode: 'user_stop',
+          endedAt: Date.now(),
+          nextActionAt: null,
+          reason: 'Обработка данных остановлена. Новый запуск только вручную.',
+        });
+      }
+      state.nextAt = 0;
+      await save(state);
+      privacyStopping = false;
+      return true;
+    });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type === 'SESSION_REPORT' && sender.tab?.id && sender.frameId === 0) {
       serial(async () => {
+        if (privacyStopping) return;
+        const revision = await globalThis.privacyAdmission.capture();
+        if (
+          revision === null ||
+          (message.privacyRevision ?? (revision === 0 ? 0 : null)) !== revision
+        )
+          throw Error('Обработка данных остановлена.');
         const state = await load();
         const snapshot = summary(message.snapshot || {});
         if (sender.documentLifecycle && sender.documentLifecycle !== 'active') return;
@@ -457,6 +525,7 @@
   });
   function remove(id) {
     serial(async () => {
+      if (privacyStopping || !(await globalThis.privacyAdmission.authorize())) return;
       const state = await load();
       if (
         !state.sessions[id] &&
@@ -487,6 +556,7 @@
     if (change.status === 'loading' || change.discarded === true) remove(id);
     else if (change.url) {
       serial(async () => {
+        if (privacyStopping || !(await globalThis.privacyAdmission.authorize())) return;
         const state = await load();
         const route = chatRoute(change.url);
         const next = state.queue.filter((item) => item.id !== id || item.route === route);
@@ -507,6 +577,7 @@
   chrome.permissions.onRemoved.addListener((permissions) => {
     if (!permissions.origins?.includes('https://chatgpt.com/*')) return;
     serial(async () => {
+      if (privacyStopping) return;
       const state = await load();
       state.queue = [];
       for (const [id, session] of Object.entries(state.sessions)) {

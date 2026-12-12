@@ -38,6 +38,7 @@ module.exports = async function checkDraft(browser, origin, dist) {
         getManifest: () => ({}),
         onMessage: { addListener: (listener) => (fixture.listener = listener) },
         sendMessage: async (message) => {
+          if (message.type === 'PRIVACY_ADMISSION') return { ok: true, revision: 0 };
           if (message.type === 'LOCK_ACQUIRE') return { ok: fixture.grant };
           if (message.type === 'LOCK_RELEASE') fixture.releases++;
           return { ok: true };

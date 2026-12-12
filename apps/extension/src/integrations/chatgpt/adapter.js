@@ -13,6 +13,8 @@ function createChatGptAdapter({ localThreads, getCreation }) {
     modal:
       '[aria-modal="true"], [role="alertdialog"], dialog[open], [role="dialog"][data-state="open"]:not([aria-modal="false"])',
     notice: '[role="alert"], [role="status"], [aria-live="assertive"]',
+    challenge:
+      'iframe[title*="captcha" i], iframe[aria-label*="captcha" i], iframe[title*="human verification" i], iframe[title*="security challenge" i], input[type="password"]',
   };
   const interrupted = new Set([
     'cancelled',
@@ -24,7 +26,7 @@ function createChatGptAdapter({ localThreads, getCreation }) {
     'incomplete',
   ]);
   const serviceNotice =
-    /rate limit|usage limit|message limit|try again|something went wrong|network error|error generating|confirm (?:this|the) action|лимит|попробуйте (?:снова|позже|ещё раз)|произошла ошибка|ошибка (?:сети|генерации)|подтвердите действие/i;
+    /rate limit|usage limit|message limit|too many requests|quota exceeded|captcha|verify (?:that )?you(?: are|'re) human|human verification|security check|sign in (?:again|to continue)|log in (?:again|to continue)|session expired|authentication required|проверка безопасности|подтвердите,? что вы человек|войдите (?:снова|в аккаунт|чтобы продолжить)|сессия истекла|try again|something went wrong|network error|error generating|confirm (?:this|the) action|лимит|попробуйте (?:снова|позже|ещё раз)|произошла ошибка|ошибка (?:сети|генерации)|подтвердите действие/i;
   const action =
     /^(?:allow(?: once| always)?|always allow|deny|approve|reject|confirm|retry|try again|разрешить(?: один раз| всегда)?|отклонить|подтвердить|повторить попытку)(?:[.!…])?$/i;
   const visible = (el) =>
@@ -153,10 +155,22 @@ function createChatGptAdapter({ localThreads, getCreation }) {
       editor?.querySelector('[contenteditable="false"], img, video, audio, [data-type="mention"]'),
     );
   }
+  // Do not inspect challenge frames or interact with sign-in fields. Stop on visible signals.
+  function challengeVisible() {
+    return all(document, S.challenge).length > 0;
+  }
   function blocked(ctx) {
+    if (challengeVisible())
+      return 'Обнаружена проверка безопасности или форма входа. Проверьте чат вручную.';
     if (all(document, S.modal).length)
       return 'Открыто окно, требующее внимания. Закройте его и запустите снова.';
-    if (all(document, S.notice).some((n) => serviceNotice.test(n.innerText)))
+    if (
+      all(document, S.notice).some(
+        (n) =>
+          serviceNotice.test(n.innerText) ||
+          (n.innerText.trim() && n.matches('[role="alert"], [aria-live="assertive"]')),
+      )
+    )
       return 'Обнаружена ошибка, ограничение сервиса или запрос подтверждения. Проверьте чат.';
     if (
       ctx.turn &&
@@ -177,13 +191,16 @@ function createChatGptAdapter({ localThreads, getCreation }) {
       ctx.busy ||
       !['error', 'failed'].includes(ctx.state) ||
       readFinalResponse(ctx.turn) ||
+      challengeVisible() ||
       all(document, S.modal).length
     )
       return null;
-    const notices = all(document, S.notice).filter((node) => serviceNotice.test(node.innerText));
+    const notices = all(document, S.notice).filter((node) => node.innerText.trim());
     const transient =
-      /^(?:network error|error generating(?: a response)?|something went wrong|ошибка (?:сети|генерации)|произошла ошибка)[.!]?(?:\s+(?:please try again|попробуйте снова)[.!]?)?$/i;
-    if (notices.some((node) => !transient.test(node.innerText.trim()))) return null;
+      /^(?:network error|ошибка сети)[.!]?(?:\s+(?:please try again|попробуйте снова)[.!]?)?$/i;
+    // A generic failure or an unclassified notice is not evidence of a transient network error.
+    if (!notices.length || notices.some((node) => !transient.test(node.innerText.trim())))
+      return null;
     const controls = all(ctx.turn, 'button, input, select, textarea, [role="button"]').filter(
       (node) =>
         node.matches('input, select, textarea, button[type="submit"]') ||

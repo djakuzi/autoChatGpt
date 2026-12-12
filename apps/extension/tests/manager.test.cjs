@@ -15,6 +15,8 @@ function fixture(size, limit = 3) {
   let listener;
   let nextTimer;
   let permitted = true;
+  let privacyRevision = 0;
+  let localReads = 0;
   const local = { managerConfig: { limit, stagger: 0 } };
   const session = {};
   const records = new Map(
@@ -31,7 +33,10 @@ function fixture(size, limit = 3) {
   const clone = (value) => structuredClone(value);
   function storage(object) {
     return {
-      get: async () => clone(object),
+      get: async () => {
+        if (object === local) localReads++;
+        return clone(object);
+      },
       set: async (value) => Object.assign(object, clone(value)),
     };
   }
@@ -100,8 +105,18 @@ function fixture(size, limit = 3) {
       },
     },
   };
-  vm.runInNewContext(sources, {
+  const context = {
     chrome,
+    globalSettingsAccess: { get: async () => ({ settings: clone(local.settings || {}) }) },
+    managerStorage: {
+      get: async () => storage(local).get(),
+      set: async (patch) => storage(local).set(patch),
+    },
+    privacyAdmission: {
+      capture: async () => privacyRevision,
+      authorize: async (expected) =>
+        privacyRevision !== null && (expected === undefined || expected === privacyRevision),
+    },
     URL,
     structuredClone,
     setTimeout: (fn) => {
@@ -111,18 +126,23 @@ function fixture(size, limit = 3) {
     clearTimeout: () => {
       nextTimer = null;
     },
-  });
+  };
+  vm.runInNewContext(sources, context);
   const call = (action, extra = {}) =>
     new Promise((resolve) =>
       listener(
-        { type: 'MANAGER', action, ...extra },
+        { type: 'MANAGER', action, privacyRevision, ...extra },
         { url: 'chrome-extension://test/dashboard.html' },
         resolve,
       ),
     );
-  const report = (id, snapshot) =>
+  const report = (id, snapshot, revision = privacyRevision) =>
     new Promise((resolve) =>
-      listener({ type: 'SESSION_REPORT', snapshot }, { tab: { id }, frameId: 0 }, resolve),
+      listener(
+        { type: 'SESSION_REPORT', snapshot, privacyRevision: revision },
+        { tab: { id }, frameId: 0 },
+        resolve,
+      ),
     );
   async function flush() {
     await new Promise((resolve) => setImmediate(resolve));
@@ -135,6 +155,10 @@ function fixture(size, limit = 3) {
   }
   return {
     call,
+    drainPrivacy: () => context.drainPrivacyManager(),
+    resetPrivacy: () => context.resetPrivacyManager(),
+    setPrivacyRevision: (revision) => (privacyRevision = revision),
+    localReads: () => localReads,
     report,
     flush,
     records,
@@ -409,4 +433,66 @@ test('chat profile persistence retains disabled markers and rejects a stale rout
   ]);
   assert.ok((await f.call('PROFILE', { id: 1, route: '/c/other', settings })).error);
   assert.equal(f.local.chatProfiles['chat:other'], undefined);
+});
+
+test('privacy drain cancels queued starts without evicting active session metadata', async () => {
+  const f = fixture(3, 1);
+  await f.call('START', { ids: [1, 2, 3] });
+  await f.flush();
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.session.manager.queue.length, 2);
+  const ids = await f.drainPrivacy();
+  assert.equal(JSON.stringify(ids), '[1]');
+  assert.equal(f.session.manager.queue.length, 0);
+  assert.equal(f.session.manager.sessions[1].mode, 'running');
+  await f.report(1, f.status(1, 'stopped'));
+  await f.flush();
+  assert.equal(f.starts.length, 1);
+  assert.match((await f.call('START', { ids: [2] })).error, /остановлена/);
+});
+
+test('privacy admission rejects manager requests before reading preferences', async () => {
+  const f = fixture(2);
+  f.setPrivacyRevision(null);
+  const reads = f.localReads();
+  assert.match((await f.call('LIST')).error, /остановлена/);
+  assert.match((await f.call('START', { ids: [1, 2] })).error, /остановлена/);
+  await f.flush();
+  assert.equal(f.localReads(), reads);
+  assert.equal(f.starts.length, 0);
+});
+
+test('queued starts from an older consent revision are never replayed', async () => {
+  const f = fixture(3, 1);
+  await f.call('START', { ids: [1, 2, 3] });
+  await f.flush();
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.session.manager.queue.length, 2);
+  f.setPrivacyRevision(1);
+  await f.call('STOP', { ids: [1] });
+  await f.flush();
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.session.manager.queue.length, 0);
+});
+
+test('confirmed privacy reset never replays old starts or accepts old reports', async () => {
+  const f = fixture(3, 1);
+  await f.call('START', { ids: [1, 2, 3] });
+  await f.flush();
+  assert.equal(await f.resetPrivacy(), false);
+  const old = f.status(1, 'running');
+  await f.drainPrivacy();
+  f.setPrivacyRevision(null);
+  assert.equal(await f.resetPrivacy(), true);
+  assert.equal(f.session.manager.sessions[1].mode, 'stopped');
+  assert.equal(f.session.manager.queue.length, 0);
+  assert.match((await f.call('START', { ids: [2] })).error, /остановлена/);
+  f.setPrivacyRevision(2);
+  assert.equal((await f.report(1, old, 0)).ok, false);
+  assert.match((await f.call('START', { ids: [2], privacyRevision: 0 })).error, /остановлена/);
+  await f.flush();
+  assert.equal(f.starts.length, 1);
+  assert.ok((await f.call('START', { ids: [2] })).ok);
+  await f.flush();
+  assert.equal(f.starts.length, 2);
 });

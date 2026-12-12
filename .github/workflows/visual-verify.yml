@@ -41,12 +41,20 @@ jobs:
           BASELINE_DIST: ${{ runner.temp }}/before/apps/extension/dist
           CHROME_BIN: google-chrome
         run: npm run visual:check
-      - name: Test installed native popup
+      - name: Test native popup and legacy regressions in disposable fixture
         working-directory: apps/extension
         run: |
           npm install --prefix "$RUNNER_TEMP/popup-smoke" --no-save puppeteer@24.31.0
           NODE_PATH="$RUNNER_TEMP/popup-smoke/node_modules" xvfb-run -a node scripts/native-popup-check.cjs
-      - name: Probe public GitHub from installed extension
+      - name: Verify strict privacy cutover through user controls
+        working-directory: apps/extension
+        run: |
+          NODE_PATH="$RUNNER_TEMP/popup-smoke/node_modules" xvfb-run -a node scripts/privacy-cutover-check.cjs
+      - name: Verify vault persistence across Chrome restart
+        working-directory: apps/extension
+        run: |
+          NODE_PATH="$RUNNER_TEMP/popup-smoke/node_modules" xvfb-run -a node scripts/vault-browser-check.cjs
+      - name: Probe public GitHub in disposable legacy fixture
         working-directory: apps/extension
         continue-on-error: true
         run: |
@@ -57,6 +65,68 @@ jobs:
         with:
           name: extension-visual-comparison
           path: apps/extension/artifacts/visual/
+      - name: Collect store screenshot candidates (not for submission)
+        if: success()
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          import struct
+          from pathlib import Path
+
+          source = Path("apps/extension/artifacts/visual")
+          output = Path("apps/extension/artifacts/store-candidates")
+          output.mkdir(parents=True, exist_ok=True)
+          candidates = [
+              ("01-popup.png", "after-popup-ready-light.png", "file-based UI fixture"),
+              ("02-smart-task.png", "after-popup-editor-markers-light.png", "file-based UI fixture"),
+              ("03-dashboard.png", "after-dashboard-store-light.png", "file-based UI fixture"),
+              ("04-orchestrator.png", "orchestrator-projects.png", "installed extension with synthetic project"),
+              ("05-settings.png", "after-options-store-light.png", "file-based UI fixture"),
+              ("reference-privacy-draft.png", "privacy-draft-fixture.png", "isolated legacy fixture; never submit"),
+          ]
+          records = []
+          for name, original, provenance in candidates:
+              path = source / original
+              data = path.read_bytes()
+              if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+                  raise ValueError(f"Invalid PNG: {original}")
+              width, height = struct.unpack(">II", data[16:24])
+              if original in ("after-dashboard-store-light.png", "after-options-store-light.png"):
+                  if (width, height) != (1280, 800):
+                      raise ValueError(f"Wrong store viewport: {original} {width}x{height}")
+              shutil.copyfile(path, output / name)
+              records.append({
+                  "file": name,
+                  "source": original,
+                  "provenance": provenance,
+                  "width": width,
+                  "height": height,
+                  "store_dimensions_match": (width, height) in ((1280, 800), (640, 400)),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "submission_ready": False,
+              })
+          manifest = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "pr_head_sha": os.environ.get("PR_HEAD_SHA"),
+              "submission_ready": False,
+              "reason": "Synthetic UI fixtures and inactive production policy; final visual review required.",
+              "images": records,
+          }
+          (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+      - name: Upload store screenshot candidates
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cws-screenshot-candidates-NOT-FOR-SUBMISSION
+          path: apps/extension/artifacts/store-candidates/
+          if-no-files-found: error
       - name: Review dashboard screenshots
         if: success()
         run: |
