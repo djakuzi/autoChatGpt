@@ -59,10 +59,13 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run verify
+      - name: Require production privacy configuration
+        run: node scripts/release-privacy-check.cjs
       - name: Check release ZIP size
         run: |
           (cd dist && zip -9 -X -D -q -r "$RUNNER_TEMP/auto-continue.zip" .)
           node scripts/size-budget.cjs "$RUNNER_TEMP/auto-continue.zip"
+          python3 scripts/cws-package-check.py "$RUNNER_TEMP/auto-continue.zip" --revision "$(git rev-parse HEAD)" --report "$RUNNER_TEMP/cws-release-zip-audit.json"
       - name: Build comparison version
         if: needs.prepare.outputs.baseline != ''
         env:
@@ -80,6 +83,9 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/popup-smoke" --no-save puppeteer@24.31.0
           NODE_PATH="$RUNNER_TEMP/popup-smoke/node_modules" xvfb-run -a node scripts/native-popup-check.cjs
+      - name: Verify installed strict production consent
+        run: |
+          NODE_PATH="$RUNNER_TEMP/popup-smoke/node_modules" xvfb-run -a node scripts/privacy-cutover-check.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,6 +1,7 @@
 'use strict';
 const form = document.querySelector('#settings');
 const notice = document.querySelector('#notice');
+const privacyPage = createPrivacyPage();
 const messages = {
   smartGuidance: 'Не более 4000 символов.',
   smartWaitInitial: 'Укажите целое число от 5 до 600 секунд.',
@@ -18,6 +19,7 @@ const messages = {
   logLimit: 'Укажите целое число от 20 до 1000.',
 };
 let preservedDisabledMarkers = [];
+let settingsRevision = null;
 function fill(settings) {
   preservedDisabledMarkers = settings.smartDisabledMarkers || [];
   for (const [key, value] of Object.entries(settings)) {
@@ -92,7 +94,12 @@ function clearErrors() {
 }
 async function load() {
   try {
-    fill({ ...DEFAULTS, ...(await chrome.storage.local.get('settings')).settings });
+    if (!(await privacyPage.check())) return;
+    const stored = await requestGlobalSettings(privacyPage);
+    if (privacyPage.active()) {
+      settingsRevision = stored.revision;
+      fill(stored.settings);
+    }
   } catch {
     showUiNotice(
       notice,
@@ -117,6 +124,7 @@ form.addEventListener('change', (event) => {
 });
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!(await privacyPage.check()) || settingsRevision === null) return;
   clearErrors();
   showUiNotice(notice, '', 'info', 'Настройки', 'inline');
   const settings = read();
@@ -160,7 +168,13 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   try {
-    await chrome.storage.local.set({ settings });
+    if (!(await privacyPage.check())) return;
+    const saved = await requestGlobalSettings(privacyPage, 'set', {
+      settings,
+      expectedRevision: settingsRevision,
+    });
+    settingsRevision = saved.revision;
+    if (!privacyPage.active()) return;
     showUiNotice(
       notice,
       'Сохранено. Тема обновлена; параметры автоматизации применятся при следующем запуске.',
@@ -171,7 +185,7 @@ form.addEventListener('submit', async (event) => {
   } catch {
     showUiNotice(
       notice,
-      'Не удалось сохранить настройки. Попробуйте ещё раз.',
+      'Не удалось сохранить настройки. Возможно, они изменились в другом окне. Откройте страницу заново.',
       'error',
       'Настройки',
       'inline',

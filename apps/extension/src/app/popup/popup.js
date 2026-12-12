@@ -24,6 +24,10 @@ let tabId,
   settings = { ...DEFAULTS };
 const $ = (s) => document.querySelector(s);
 const view = createPopupView();
+const privacyPage = createPrivacyPage(() => {
+  initialized = false;
+  requestVersion++;
+});
 function currentProfile() {
   const profile = profileKey?.startsWith('tab:') ? tempProfiles[profileKey] : profiles[profileKey];
   return profileKey?.startsWith('tab:') && profile?.route !== currentRoute ? null : profile;
@@ -199,6 +203,7 @@ function openEditor() {
   $('#quick-mode').focus();
 }
 function render(status) {
+  if (!privacyPage.active()) return;
   if (!status) throw Error('Нет ответа контроллера');
   const same = latest?.instanceId === status.instanceId;
   latest = {
@@ -237,7 +242,9 @@ function render(status) {
     !review &&
     latest.canRestoreTurn &&
     record?.state === 'confirmed' &&
-    validSmartCheckpoint(checkpoint) &&
+    (privacyPage.revision() === 0
+      ? validSmartCheckpoint(checkpoint)
+      : checkpoint?.valid === true) &&
     checkpoint.route === currentRoute &&
     checkpoint.turnKey === latest.currentTurnKey &&
     (checkpoint.deadlineAt === null || checkpoint.deadlineAt > Date.now()),
@@ -269,7 +276,24 @@ function fail(message) {
 }
 async function send(type, extra = {}) {
   if (!tabId) return;
+  if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
   return chrome.tabs.sendMessage(tabId, { type, ...extra });
+}
+async function readSmartJournal(status) {
+  if (privacyPage.revision() === 0) return smartAttempts;
+  if (!status?.route || status.mode !== 'stopped') return {};
+  const key = sessionKey(status.route, tabId);
+  if (!key.startsWith('chat:')) return {};
+  if (!(await privacyPage.check())) throw Error('Обработка данных недоступна.');
+  const result = await chrome.runtime.sendMessage({
+    type: 'SMART_JOURNAL_VIEW',
+    tabId,
+    route: status.route,
+    privacyRevision: privacyPage.revision(),
+  });
+  if (!privacyPage.active() || result?.ok !== true)
+    throw Error('Не удалось получить журнал отправки.');
+  return result.record ? { [key]: result.record } : {};
 }
 async function update() {
   if (!initialized || !tabId || busy || updating || document.hidden) return;
@@ -281,7 +305,11 @@ async function update() {
       logRevision: latest?.logRevision,
       logInstanceId: latest?.instanceId,
     });
-    if (version === requestVersion && !busy) render(status);
+    const journal = await readSmartJournal(status);
+    if (version === requestVersion && !busy && privacyPage.active()) {
+      smartAttempts = journal;
+      render(status);
+    }
   } catch {
     if (version === requestVersion && !busy)
       fail('Страница обновилась или расширение отключено. Откройте значок расширения снова.');
@@ -296,6 +324,7 @@ async function command(type, extra = {}) {
   if (latest) render(latest);
   try {
     const s = await send(type, extra);
+    smartAttempts = await readSmartJournal(s);
     busy = false;
     if (type === 'START' && s?.mode !== 'stopped' && !s?.rejected) {
       runMode = null;
@@ -309,17 +338,19 @@ async function command(type, extra = {}) {
   }
 }
 async function init() {
-  const stored = await chrome.storage.local.get([
-    'settings',
-    'chatProfiles',
-    'smartAttempts',
-    'savedProfiles',
-  ]);
-  globalSettings = stored.settings || {};
+  if (!(await privacyPage.check())) return;
+  const global = await requestGlobalSettings(privacyPage);
+  const stored = await requestManagerData(privacyPage);
+  if (!(await privacyPage.check())) return;
+  const journal =
+    privacyPage.revision() === 0 ? await chrome.storage.local.get('smartAttempts') : {};
+  if (!(await privacyPage.check())) return;
+  globalSettings = global.settings;
   profiles = stored.chatProfiles || {};
   presets = stored.savedProfiles || {};
-  smartAttempts = stored.smartAttempts || {};
+  smartAttempts = journal.smartAttempts || {};
   tempProfiles = (await chrome.storage.session.get('manager')).manager?.tempProfiles || {};
+  if (!privacyPage.active()) return;
   settings = { ...DEFAULTS, ...globalSettings };
   applyTheme(settings.theme);
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -332,12 +363,15 @@ async function init() {
   profileKey = sessionKey(currentRoute, tabId);
   settings = resolveSettings();
   try {
+    if (!(await privacyPage.check())) return;
     await chrome.scripting.executeScript({
       target: { tabId },
       files: ['settings.js', 'content.js'],
     });
-    render(await send('STATUS', { logLimit: 40 }));
-    initialized = true;
+    const status = await send('STATUS', { logLimit: 40 });
+    smartAttempts = await readSmartJournal(status);
+    render(status);
+    initialized = privacyPage.active();
   } catch {
     fail('Не удалось подключиться к странице. Обновите её и откройте расширение снова.');
   }
@@ -365,8 +399,11 @@ $('#review-confirm').addEventListener('click', async () => {
       expectedAttemptId: reviewAttemptId,
     });
     if (!result?.ok) throw Error(result?.reason || 'Не удалось проверить отправку.');
-    smartAttempts = (await chrome.storage.local.get('smartAttempts')).smartAttempts || {};
+    if (!(await privacyPage.check())) return;
+    if (privacyPage.revision() === 0)
+      smartAttempts = (await chrome.storage.local.get('smartAttempts')).smartAttempts || {};
     const status = await send('STATUS', { logLimit: 40 });
+    smartAttempts = await readSmartJournal(status);
     $('#review-ack').checked = false;
     busy = false;
     render(status);
@@ -393,6 +430,7 @@ $('#clear').addEventListener('click', () => command('CLEAR_LOG'));
 $('#log-filter').addEventListener('change', (event) => view.setFilter(event.target.value));
 $('#copy-log').addEventListener('click', async () => {
   try {
+    if (!(await privacyPage.check())) return;
     await navigator.clipboard.writeText(view.copyText());
     $('#log-notice').textContent = 'Скопировано.';
   } catch {
@@ -514,9 +552,16 @@ async function profileRequest(action, extra) {
   $('#quick-settings').inert = true;
   $('#quick-error').textContent = 'Сохранение…';
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'MANAGER', action, ...extra });
+    if (!(await privacyPage.check())) return false;
+    const result = await chrome.runtime.sendMessage({
+      type: 'MANAGER',
+      action,
+      ...extra,
+      privacyRevision: privacyPage.revision(),
+    });
     if (!result?.ok) throw Error(result?.error || 'Не удалось сохранить параметры.');
-    const stored = await chrome.storage.local.get(['chatProfiles', 'savedProfiles']);
+    if (!(await privacyPage.check())) return false;
+    const stored = await requestManagerData(privacyPage);
     profiles = stored.chatProfiles || {};
     presets = stored.savedProfiles || {};
     tempProfiles = (await chrome.storage.session.get('manager')).manager?.tempProfiles || {};
@@ -690,7 +735,8 @@ $('#quick-settings').addEventListener('submit', async (event) => {
   render(latest);
   $('#edit-settings').focus();
 });
-chrome.storage.onChanged.addListener((changes, area) => {
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (!privacyPage.active()) return;
   if (area === 'session' && changes.manager) {
     const next = changes.manager.newValue?.tempProfiles || {};
     const changed =
@@ -700,16 +746,42 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (!changed) return;
   } else if (
     area === 'local' &&
-    (changes.settings || changes.chatProfiles || changes.smartAttempts || changes.savedProfiles)
+    (changes.settingsChangeRevision ||
+      changes.chatProfiles ||
+      changes.smartAttempts ||
+      changes.smartJournalRevision ||
+      changes.savedProfiles ||
+      changes.managerDataRevision)
   ) {
-    if (changes.smartAttempts) smartAttempts = changes.smartAttempts.newValue || {};
-    if (changes.settings) globalSettings = changes.settings.newValue || {};
-    if (changes.chatProfiles) profiles = changes.chatProfiles.newValue || {};
-    if (changes.savedProfiles) {
-      presets = changes.savedProfiles.newValue || {};
-      if (editing) refreshPresets();
+    if (changes.smartAttempts && privacyPage.revision() === 0)
+      smartAttempts = changes.smartAttempts.newValue || {};
+    if (changes.smartJournalRevision && privacyPage.revision() > 0) {
+      await update();
+      return;
+    }
+    if (changes.settingsChangeRevision) {
+      try {
+        globalSettings = (await requestGlobalSettings(privacyPage)).settings;
+      } catch {
+        initialized = false;
+        fail('Не удалось обновить настройки. Откройте расширение снова.');
+        return;
+      }
+    }
+    if (changes.chatProfiles || changes.savedProfiles || changes.managerDataRevision) {
+      try {
+        const stored = await requestManagerData(privacyPage);
+        profiles = stored.chatProfiles || {};
+        presets = stored.savedProfiles || {};
+        if (editing) refreshPresets();
+      } catch {
+        initialized = false;
+        fail('Не удалось обновить профили. Откройте расширение снова.');
+        return;
+      }
     }
   } else return;
+  if (!privacyPage.active()) return;
   settings = resolveSettings();
   applyTheme(globalSettings.theme || DEFAULTS.theme);
   if (latest) render(latest);

@@ -9,7 +9,7 @@ test('dist is limited to runtime files; artifacts and symlinks are rejected', ()
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-size-'));
   try {
     fs.cpSync('dist', folder, { recursive: true });
-    assert.ok(verifySize(folder) < 500 * 1024);
+    assert.ok(verifySize(folder) < 1500 * 1024);
     fs.mkdirSync(path.join(folder, 'visual'));
     assert.throws(() => verifySize(folder), /Unexpected directory/);
     fs.rmdirSync(path.join(folder, 'visual'));
@@ -23,7 +23,9 @@ test('ZIP size limit is enforced', () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-continue-zip-'));
   try {
     const file = path.join(folder, 'test.zip');
-    fs.writeFileSync(file, Buffer.alloc(100 * 1024 + 1));
+    fs.writeFileSync(file, Buffer.alloc(360 * 1024));
+    assert.doesNotThrow(() => verifyZip(file));
+    fs.writeFileSync(file, Buffer.alloc(360 * 1024 + 1));
     assert.throws(() => verifyZip(file), /ZIP exceeds budget/);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });

@@ -453,13 +453,29 @@ module.exports = async function checkOrchestrator(browser, origin, output) {
       document.querySelector('#task-state').textContent.includes('Manager'),
     );
 
+    const settingsPage = await browser.newPage();
+    await settingsPage.goto(new URL('/options.html', page.url()).href);
     for (const theme of ['light', 'dark']) {
-      await page.evaluate(async (theme) => {
-        await chrome.storage.local.set({ settings: { theme } });
+      const changed = await settingsPage.evaluate(async (theme) => {
+        const options = await chrome.runtime.sendMessage({
+          type: 'GLOBAL_SETTINGS',
+          action: 'get',
+          privacyRevision: 0,
+        });
+        if (!options.ok) throw Error('Fixture settings unavailable');
+        return chrome.runtime.sendMessage({
+          type: 'GLOBAL_SETTINGS',
+          action: 'set',
+          privacyRevision: 0,
+          expectedRevision: options.revision,
+          settings: { ...options.settings, theme },
+        });
       }, theme);
+      assert.equal(changed.ok, true);
+      await page.bringToFront();
       await page.waitForFunction(
         (theme) => document.documentElement.dataset.theme === theme,
-        {},
+        { polling: 100 },
         theme,
       );
       const geometry = await page.evaluate(() => ({
@@ -469,6 +485,7 @@ module.exports = async function checkOrchestrator(browser, origin, output) {
       assert.ok(geometry.scroll <= geometry.width + 1, 'Orchestrator horizontally overflows');
       await page.screenshot({ path: path.join(output, 'orchestrator-' + theme + '.png') });
     }
+    await settingsPage.close();
     await page.evaluate(async () => {
       const store = await openOrchestratorStore();
       try {

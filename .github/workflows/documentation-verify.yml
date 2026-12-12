@@ -22,5 +22,8 @@ jobs:
           cache-dependency-path: apps/documentation/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm install --prefix "$RUNNER_TEMP/docs-smoke" --no-save puppeteer@24.31.0
       - run: DOCS_SOURCE_REF=development npm run build
+      - run: NODE_PATH="$RUNNER_TEMP/docs-smoke/node_modules" node scripts/navigation-check.cjs development
       - run: DOCS_SOURCE_REF=main npm run build
+      - run: NODE_PATH="$RUNNER_TEMP/docs-smoke/node_modules" node scripts/navigation-check.cjs main

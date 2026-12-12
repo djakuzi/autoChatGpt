@@ -68,36 +68,154 @@ function openOrchestratorStore() {
   });
 }
 
+// Keep business transitions independent of the persistence implementation.
 function orchestratorStoreApi(db) {
-  const read = (action) => orchestratorTransaction(db, 'readonly', action);
-  const write = (action) => orchestratorTransaction(db, 'readwrite', action);
-  const projects = (tx) => tx.objectStore('projects');
-  const tasks = (tx) => tx.objectStore('tasks');
-  const summaries = (tx) => tx.objectStore('summaries');
+  function run(mode, action) {
+    return orchestratorTransaction(db, mode, (tx) => {
+      const projects = tx.objectStore('projects');
+      const tasks = tx.objectStore('tasks');
+      const summaries = tx.objectStore('summaries');
+      return action({
+        projects: () => orchestratorRequest(projects.getAll()),
+        project: (id) => orchestratorRequest(projects.get(id)),
+        task: (id) => orchestratorRequest(tasks.get(id)),
+        summaries: (id) => orchestratorRequest(summaries.index('projectId').getAll(id)),
+        putProject: (value) => orchestratorRequest(projects.put(value)),
+        putTask: (value) =>
+          Promise.all([
+            orchestratorRequest(tasks.put(value)),
+            orchestratorRequest(summaries.put(orchestratorSummary(value))),
+          ]),
+        removeTask: (id) =>
+          Promise.all([
+            orchestratorRequest(tasks.delete(id)),
+            orchestratorRequest(summaries.delete(id)),
+          ]),
+        removeProject: (id) => orchestratorRequest(projects.delete(id)),
+      });
+    });
+  }
+  return orchestratorBusinessApi({
+    read: (action) => run('readonly', action),
+    write: (action) => run('readwrite', action),
+    close: () => db.close(),
+  });
+}
 
+// Staged worker-owned adapter. Migration must finish before this API is exposed.
+function protectedOrchestratorStoreApi(records, revision, authorize, request = fetch) {
+  let closed = false;
+  async function check() {
+    if (closed || !(await authorize(revision))) throw Error('Orchestrator access not authorized');
+  }
+  async function run(mode, action) {
+    await check();
+    const result = await records[mode](revision, async (tx) => {
+      async function summaries(id) {
+        const rows = await tx.get('summaries', id);
+        if (!tx.projectIds().includes(id)) {
+          if (rows !== undefined) throw Error('Orchestrator summary directory mismatch');
+          return [];
+        }
+        if (!Array.isArray(rows)) throw Error('Protected Orchestrator summaries missing');
+        return rows;
+      }
+      return action({
+        async projects() {
+          const rows = [];
+          for (const id of tx.projectIds()) {
+            const row = await tx.get('project', id);
+            if (row?.id !== id) throw Error('Protected Orchestrator project missing');
+            rows.push(row);
+          }
+          return rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        },
+        project: (id) => tx.get('project', id),
+        task: (id) => tx.get('task', id),
+        summaries,
+        async putProject(value) {
+          if (!tx.projectIds().includes(value.id)) {
+            if ((await tx.get('project', value.id)) !== undefined)
+              throw Error('Orchestrator project directory mismatch');
+            if ((await tx.get('summaries', value.id)) !== undefined)
+              throw Error('Orchestrator summary directory mismatch');
+            await tx.put('summaries', value.id, []);
+          }
+          await tx.put('project', value.id, value);
+        },
+        async putTask(value) {
+          const rows = await summaries(value.projectId);
+          const index = rows.findIndex((row) => row.id === value.id);
+          const previous = await tx.get('task', value.id);
+          if (
+            !tx.projectIds().includes(value.projectId) ||
+            (previous !== undefined && previous.projectId !== value.projectId) ||
+            (index === -1) !== (previous === undefined)
+          )
+            throw Error('Orchestrator task directory mismatch');
+          const summary = orchestratorSummary(value);
+          if (index === -1) rows.push(summary);
+          else rows[index] = summary;
+          await tx.put('task', value.id, value);
+          await tx.put('summaries', value.projectId, rows);
+        },
+        async removeTask(id, projectId) {
+          const rows = await summaries(projectId);
+          if (!rows.some((row) => row.id === id))
+            throw Error('Protected Orchestrator summary missing');
+          await tx.remove('task', id);
+          await tx.put(
+            'summaries',
+            projectId,
+            rows.filter((row) => row.id !== id),
+          );
+        },
+        async removeProject(id) {
+          if ((await summaries(id)).length) throw Error('Orchestrator project is not empty');
+          await tx.remove('summaries', id);
+          await tx.remove('project', id);
+        },
+      });
+    });
+    await check();
+    return result;
+  }
+  return orchestratorBusinessApi({
+    read: (action) => run('read', action),
+    write: (action) => run('write', action),
+    close: () => (closed = true),
+    checkExternal: check,
+    request,
+  });
+}
+
+function orchestratorBusinessApi({
+  read,
+  write,
+  close,
+  checkExternal = async () => {},
+  request = (...args) => fetch(...args),
+}) {
   async function listTasks(tx, projectId) {
-    const rows = await orchestratorRequest(summaries(tx).index('projectId').getAll(projectId));
+    const rows = await tx.summaries(projectId);
     return rows.sort((a, b) => a.order - b.order);
   }
 
   async function getProject(tx, id) {
-    const project = await orchestratorRequest(projects(tx).get(id));
+    const project = await tx.project(id);
     if (!project) throw Error('Project not found');
     return project;
   }
 
   async function getTask(tx, id) {
-    const task = await orchestratorRequest(tasks(tx).get(id));
+    const task = await tx.task(id);
     if (!task) throw Error('Task not found');
     return task;
   }
 
   async function saveTask(tx, task) {
     const updated = { ...task, updatedAt: Date.now() };
-    await Promise.all([
-      orchestratorRequest(tasks(tx).put(updated)),
-      orchestratorRequest(summaries(tx).put(orchestratorSummary(updated))),
-    ]);
+    await tx.putTask(updated);
     return updated;
   }
 
@@ -107,13 +225,13 @@ function orchestratorStoreApi(db) {
     const candidate = orchestratorNext(await listTasks(tx, projectId), projectId);
     if (!candidate) return null;
     if (project.queuePaused) {
-      await orchestratorRequest(projects(tx).put({ ...project, queuePaused: false }));
+      await tx.putProject({ ...project, queuePaused: false });
     }
     return saveTask(tx, orchestratorStart(await getTask(tx, candidate.id)));
   }
 
   async function ensureUniqueProject(tx, project) {
-    const existing = await orchestratorRequest(projects(tx).getAll());
+    const existing = await tx.projects();
     const chatKeys = new Set(
       project.workflow.map((node) => orchestratorChat(node.chatUrl, project.projectRoute).key),
     );
@@ -147,8 +265,8 @@ function orchestratorStoreApi(db) {
   }
 
   return {
-    close: () => db.close(),
-    projects: () => read((tx) => orchestratorRequest(projects(tx).getAll())),
+    close,
+    projects: () => read((tx) => tx.projects()),
     tasks: (projectId) => read((tx) => listTasks(tx, projectId)),
     task: (id) => read((tx) => getTask(tx, id)),
 
@@ -156,7 +274,7 @@ function orchestratorStoreApi(db) {
       return write(async (tx) => {
         if (input.confirmedMembership !== true) throw Error('Confirm project chat membership');
         const project = orchestratorProject(input);
-        const current = await orchestratorRequest(projects(tx).get(project.id));
+        const current = await tx.project(project.id);
         const version = current ? (current.version ?? 0) : null;
         if (version !== expectedVersion) throw Error('Project changed; reopen project settings');
         if ((await listTasks(tx, project.id)).some((task) => !orchestratorTerminal(task.state)))
@@ -167,7 +285,7 @@ function orchestratorStoreApi(db) {
           version: (version ?? 0) + 1,
           queuePaused: current?.queuePaused === true,
         };
-        await orchestratorRequest(projects(tx).put(updated));
+        await tx.putProject(updated);
         return updated;
       });
     },
@@ -177,7 +295,7 @@ function orchestratorStoreApi(db) {
         const project = await getProject(tx, projectId);
         const existing = await listTasks(tx, projectId);
         if (existing.length >= 1000) throw Error('Task history limit reached');
-        if (await orchestratorRequest(tasks(tx).get(id))) throw Error('Duplicate task id');
+        if (await tx.task(id)) throw Error('Duplicate task id');
         const task = {
           ...orchestratorTask(project, id, prompt),
           order: (existing.at(-1)?.order || 0) + 1,
@@ -197,7 +315,8 @@ function orchestratorStoreApi(db) {
       const initial = await read((tx) => getTask(tx, id));
       if (initial.step !== expectedStep || !orchestratorNeedsPreflight(initial))
         throw Error('CI preflight is not applicable');
-      const evidence = await orchestratorVerifyPreflight(initial);
+      await checkExternal();
+      const evidence = await orchestratorVerifyPreflight(initial, request);
       return write(async (tx) => {
         const current = await getTask(tx, id);
         if (
@@ -259,15 +378,23 @@ function orchestratorStoreApi(db) {
         !initial.releasePlan &&
         candidate.releasePlan &&
         initial.config.githubRepo;
+      if (checkBaseline) await checkExternal();
       const baseline = checkBaseline
-        ? await orchestratorVerifyBaseline(initial.config.githubRepo, candidate.releasePlan)
+        ? await orchestratorVerifyBaseline(
+            initial.config.githubRepo,
+            candidate.releasePlan,
+            request,
+          )
         : null;
       const checkPreflight =
         candidate.state === 'running' &&
         candidate.agentId !== initial.agentId &&
         orchestratorNode(candidate).kind === 'release' &&
         candidate.config.githubWorkflows?.length;
-      const preflight = checkPreflight ? await orchestratorVerifyPreflight(candidate) : null;
+      if (checkPreflight) await checkExternal();
+      const preflight = checkPreflight
+        ? await orchestratorVerifyPreflight(candidate, request)
+        : null;
       return write(async (tx) => {
         const current = await getTask(tx, id);
         checkClaim(current);
@@ -367,7 +494,8 @@ function orchestratorStoreApi(db) {
       let verification;
       let error;
       try {
-        verification = await orchestratorVerifyGitHub(claimed);
+        await checkExternal();
+        verification = await orchestratorVerifyGitHub(claimed, request);
       } catch (failure) {
         error = failure;
       }
@@ -446,7 +574,7 @@ function orchestratorStoreApi(db) {
           queuePaused: project.queuePaused === true,
         };
         await ensureUniqueProject(tx, updated);
-        await orchestratorRequest(projects(tx).put(updated));
+        await tx.putProject(updated);
         for (const summary of await listTasks(tx, task.projectId)) {
           if (summary.state !== 'queued') continue;
           const queued = await getTask(tx, summary.id);
@@ -471,7 +599,7 @@ function orchestratorStoreApi(db) {
           throw Error('Task is no longer cancellable');
         if (task.state !== 'queued') {
           const project = await getProject(tx, task.projectId);
-          await orchestratorRequest(projects(tx).put({ ...project, queuePaused: true }));
+          await tx.putProject({ ...project, queuePaused: true });
         }
         return saveTask(tx, {
           ...(task.verificationClaim ? finishAttempt(task, 'interrupted', 'Task cancelled') : task),
@@ -485,10 +613,7 @@ function orchestratorStoreApi(db) {
       return write(async (tx) => {
         const task = await getTask(tx, id);
         if (!orchestratorTerminal(task.state)) throw Error('Only terminal tasks can be removed');
-        await Promise.all([
-          orchestratorRequest(tasks(tx).delete(id)),
-          orchestratorRequest(summaries(tx).delete(id)),
-        ]);
+        await tx.removeTask(id, task.projectId);
       });
     },
 
@@ -501,12 +626,9 @@ function orchestratorStoreApi(db) {
         if (existing.some((task) => !orchestratorTerminal(task.state)))
           throw Error('Finish or cancel outstanding tasks before deleting the project');
         for (const task of existing) {
-          await Promise.all([
-            orchestratorRequest(tasks(tx).delete(task.id)),
-            orchestratorRequest(summaries(tx).delete(task.id)),
-          ]);
+          await tx.removeTask(task.id, id);
         }
-        await orchestratorRequest(projects(tx).delete(id));
+        await tx.removeProject(id);
       });
     },
   };

@@ -108,10 +108,48 @@
   }
   const composer = createChatGptComposer({ visible, text });
   let draftLease = null;
+  let privacyHalted = false;
+  let effectCheck = null;
+  const privacy = createPrivacyClient(chrome.runtime, () => {
+    privacyHalted = true;
+    stop('Обработка данных остановлена.', 'user_stop');
+  });
+
+  // A fresh worker reply is usable only for this exact effect and run. Re-run
+  // inspection after the await; never retain a DOM button across the boundary.
+  function cancelEffectCheck() {
+    if (effectCheck) clearTimeout(effectCheck.timer);
+    effectCheck = null;
+  }
+
+  function authorizeEffect(kind, subject) {
+    if (effectCheck?.kind === kind && effectCheck.subject === subject) return;
+    cancelEffectCheck();
+    const request = { kind, subject, token, timer: null };
+    effectCheck = request;
+    request.timer = setTimeout(() => {
+      if (effectCheck === request) privacy.halt();
+    }, settings.uiTimeout);
+    privacy.check().then(
+      (allowed) => {
+        if (effectCheck !== request) return;
+        cancelEffectCheck();
+        if (
+          allowed &&
+          !privacyHalted &&
+          mode === 'running' &&
+          token === request.token &&
+          (kind === 'submit' ? attempt === subject : recovery === subject)
+        )
+          refresh(request);
+      },
+      () => privacy.halt(),
+    );
+  }
 
   async function prepareDraft(message) {
     const reject = (reason) => ({ ok: false, reason });
-    if (mode !== 'stopped' || draftLease || attemptUncertain)
+    if (privacyHalted || mode !== 'stopped' || draftLease || attemptUncertain)
       return reject('Остановите автоматизацию и проверьте предыдущую отправку.');
     if (
       typeof message.prompt !== 'string' ||
@@ -143,6 +181,7 @@
         token: own,
       });
       if (!lease?.ok) return reject(lease?.reason || 'Не удалось получить блокировку чата.');
+      if (!(await privacy.check())) return reject('Обработка данных остановлена.');
       const current = context();
       if (
         draftLease !== own ||
@@ -195,7 +234,7 @@
       const events = new AbortController();
       const sleep = () => new Promise((resolve) => setTimeout(resolve, 300));
       const check = () => {
-        if (cancelled) throw Error('Автоматическая передача остановлена.');
+        if (cancelled || privacyHalted) throw Error('Автоматическая передача остановлена.');
         chrome.runtime.getManifest();
         const ctx = context();
         if (ctx.route.path !== message.expectedRoute || location.hostname !== 'chatgpt.com')
@@ -206,6 +245,7 @@
         return ctx;
       };
       try {
+        if (!(await privacy.check())) throw Error('Обработка данных остановлена.');
         if (
           mode !== 'stopped' ||
           draftLease ||
@@ -220,6 +260,7 @@
         const loadingDeadline = Date.now() + 30000;
         let before;
         while (Date.now() < loadingDeadline) {
+          if (!(await privacy.check())) throw Error('Обработка данных остановлена.');
           before = check();
           if (before.route.id && before.thread && before.editor && before.state === 'complete')
             break;
@@ -244,6 +285,7 @@
         });
         if (!lease?.ok) throw Error(lease?.reason || 'Не удалось заблокировать чат.');
         acquired = true;
+        if (!(await privacy.check())) throw Error('Обработка данных остановлена.');
         const onEdit = (event) => {
           if (event.isTrusted && event.target.closest?.(S.editor)) cancelled = true;
         };
@@ -288,6 +330,7 @@
         let confirmed = false;
         let sent = false;
         while (Date.now() < sendDeadline) {
+          if (!(await privacy.check())) throw Error('Обработка данных остановлена.');
           ctx = check();
           if (
             draftLease !== own ||
@@ -323,6 +366,7 @@
         let stable = '';
         let stableAt = 0;
         while (Date.now() < responseDeadline) {
+          if (!(await privacy.check())) throw Error('Обработка данных остановлена.');
           ctx = check();
           if (ctx.key && ctx.key !== before.key) {
             if (turnKey && turnKey !== ctx.key) throw Error('Ход диалога изменился.');
@@ -402,7 +446,7 @@
     return checkpointClearing;
   }
   async function reviewSmartAttempt(message) {
-    if (mode !== 'stopped' || draftLease || message.acknowledged !== true)
+    if (privacyHalted || mode !== 'stopped' || draftLease || message.acknowledged !== true)
       return { ok: false, reason: 'Smart Task: остановите запуск и подтвердите ручную проверку.' };
     const before = context();
     if (!durableSmartRoute(before) || before.route.path !== message.expectedRoute)
@@ -416,6 +460,7 @@
         token: own,
       });
       if (!lease?.ok) return { ok: false, reason: lease?.reason };
+      if (!(await privacy.check())) return { ok: false, reason: 'Обработка данных остановлена.' };
       const fresh = context();
       if (
         !durableSmartRoute(fresh) ||
@@ -429,7 +474,7 @@
         acknowledged: true,
         expectedAttemptId: message.expectedAttemptId,
       });
-      if (result?.ok && sameTurn(fresh, context())) {
+      if (!privacyHalted && result?.ok && sameTurn(fresh, context())) {
         attemptUncertain = false;
         reason = 'Smart Task: попытка проверена вручную. Повтор того же хода запрещён.';
         report();
@@ -454,6 +499,7 @@
   }
   function stop(why = 'Остановлено пользователем', code = 'error') {
     if (mode === 'stopped') return;
+    cancelEffectCheck();
     const old = token;
     // Keep an eligible checkpoint on pagehide only; all intentional stops invalidate it.
     const clearing = code !== 'page_closed' ? clearCheckpoint() : checkpointClearing;
@@ -553,7 +599,7 @@
     };
   }
   function report() {
-    if (moving) return;
+    if (moving || privacyHalted) return;
     const current = snapshot();
     const signature = JSON.stringify(current);
     if (signature === lastReport) return;
@@ -563,6 +609,7 @@
       chrome.runtime
         .sendMessage({
           type: 'SESSION_REPORT',
+          privacyRevision: privacy.revision(),
           snapshot: { ...current, instanceId, reportSequence },
         })
         .then(
@@ -578,6 +625,8 @@
     }
   }
   function status(options = {}) {
+    if (privacyHalted)
+      return { mode: 'stopped', rejected: true, reason: 'Обработка данных остановлена.' };
     if (mode !== 'stopped') timeExpired();
     report();
     let ctx;
@@ -614,7 +663,7 @@
     };
   }
   async function begin(s, restoreId = null) {
-    if (mode !== 'stopped' || draftLease) return status();
+    if (privacyHalted || mode !== 'stopped' || draftLease) return status();
     startedAt = endedAt = deadlineAt = null;
     recoveryChecks = 0;
     settings = restoreId ? { ...DEFAULTS, automationMode: 'smart' } : { ...DEFAULTS, ...s };
@@ -714,6 +763,7 @@
         armDeadline();
       }
     }
+    if (!(await privacy.check()) || token !== own || mode !== 'starting') return status();
     if (timeExpired()) return status();
     // Re-check after the asynchronous lock acquisition and journal check.
     const fresh = context();
@@ -829,6 +879,7 @@
       stop('Вы начали редактировать сообщение. Черновик сохранён.');
   }
   async function moveRoute(next) {
+    cancelEffectCheck();
     const own = token,
       old = route;
     const now = Date.now();
@@ -1000,7 +1051,7 @@
       },
     );
   }
-  function advance(ctx, now) {
+  function advance(ctx, now, permit) {
     if (attempt.phase === 'submitted') {
       if (
         ctx.state === 'in_progress' ||
@@ -1059,12 +1110,17 @@
       );
       if (buttons.length === 1) {
         if (timeExpired()) return true;
-        if (settings.automationMode === 'smart' && now >= attempt.expires) {
-          stop('Smart Task: истёк срок подготовки отправки.');
+        if (now >= attempt.expires) {
+          stop('Истёк срок подготовки отправки.');
           return true;
         }
         if (settings.automationMode === 'smart' && !attempt.reserved) {
           if (!attempt.reservationStarted) reserveSmart(attempt);
+          schedule(attempt.expires);
+          return true;
+        }
+        if (permit?.kind !== 'submit' || permit.subject !== attempt) {
+          authorizeEffect('submit', attempt);
           schedule(attempt.expires);
           return true;
         }
@@ -1086,7 +1142,7 @@
     else schedule(attempt.expires);
     return true;
   }
-  function recoverTechnical(ctx, now, barrier) {
+  function recoverTechnical(ctx, now, barrier, permit) {
     if (settings.automationMode !== 'smart' || !settings.smartRecoveryEnabled) return false;
     const offline = window.navigator?.onLine === false;
     // Never recover by sending again while any prior submission is unresolved.
@@ -1169,6 +1225,10 @@
         return true;
       }
       if (timeExpired()) return true;
+      if (permit?.kind !== 'retry' || permit.subject !== recovery) {
+        authorizeEffect('retry', recovery);
+        return true;
+      }
       recovery.retrying = true;
       recovery.dueAt = now + settings.uiTimeout;
       add('Повтор генерации через кнопку Retry.', false, 'warning');
@@ -1197,7 +1257,7 @@
     schedule(recovery.dueAt);
     return true;
   }
-  function inspect() {
+  function inspect(permit) {
     if (!['running', 'paused'].includes(mode) || moving || timeExpired()) return;
     try {
       chrome.runtime.getManifest();
@@ -1226,7 +1286,7 @@
       }
       return;
     }
-    if (recoverTechnical(ctx, now, barrier)) return;
+    if (recoverTechnical(ctx, now, barrier, permit)) return;
     if (barrier) {
       stop(barrier, 'blocked');
       return;
@@ -1235,7 +1295,7 @@
       stop(`Генерация прервана: ${ctx.state}. Проверьте чат.`, 'blocked');
       return;
     }
-    if (attempt && advance(ctx, now)) return;
+    if (attempt && advance(ctx, now, permit)) return;
     if (ctx.key && ctx.state === 'in_progress') {
       if (!generation || !sameTurn(generation, ctx)) {
         generation = ctx;
@@ -1337,6 +1397,7 @@
     send(ctx);
   }
   function holdSmart(why) {
+    cancelEffectCheck();
     clearCheckpoint();
     smartHold = true;
     mode = 'paused';
@@ -1425,7 +1486,8 @@
     setPhase('Smart Task: подготовка отправки', 'preparing');
     send(ctx, message, 'smart-continue');
   }
-  function refresh() {
+  function refresh(permit) {
+    if (privacyHalted) return;
     if (runningRefresh) {
       again = true;
       return;
@@ -1434,7 +1496,8 @@
     try {
       do {
         again = false;
-        inspect();
+        inspect(permit);
+        permit = null;
       } while (again);
     } catch (e) {
       console.error('[Auto Continue]', e);
@@ -1446,6 +1509,7 @@
   }
   function pause() {
     if (mode !== 'running') return status();
+    cancelEffectCheck();
     mode = 'paused';
     if (attempt?.phase === 'editing') {
       if (attempt.reservationStarted) {
@@ -1490,13 +1554,33 @@
     refresh();
     return status();
   }
-  chrome.runtime.onConnect?.addListener(connectOrchestrator);
-  chrome.runtime.onMessage.addListener((m, _sender, respond) => {
+  function handleCommand(m, _sender, respond) {
     if (m?.type === 'LEASE_PING') {
       respond({
         alive:
           (token === m.token && mode !== 'stopped') ||
           (draftLease !== null && draftLease === m.token),
+      });
+      return;
+    }
+    if (m?.type === 'PRIVACY_STOP') {
+      if (
+        _sender.id !== chrome.runtime.id ||
+        _sender.url !== chrome.runtime.getURL('background.js') ||
+        _sender.tab
+      )
+        return;
+      privacy.halt();
+      // A draft/port operation owns its lease until its finally block completes.
+      respond({ ok: mode === 'stopped' && draftLease === null });
+      return;
+    }
+    if (privacyHalted) {
+      respond({
+        ok: false,
+        mode: 'stopped',
+        rejected: true,
+        reason: 'Обработка данных остановлена.',
       });
       return;
     }
@@ -1586,6 +1670,46 @@
       logRevision++;
       respond(status());
     }
+  }
+  // Existing work is cancelled on either durable consent change, even if a new
+  // revision is subsequently accepted. Reopening the document is required.
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (
+      area === 'local' &&
+      (Object.hasOwn(changes, 'privacyConsent') || Object.hasOwn(changes, 'privacyStopPending'))
+    )
+      privacy.halt();
+  });
+  chrome.runtime.onConnect?.addListener(connectOrchestrator);
+  chrome.runtime.onMessage.addListener((m, sender, respond) => {
+    if (['LEASE_PING', 'PRIVACY_STOP'].includes(m?.type)) return handleCommand(m, sender, respond);
+    if (
+      ![
+        'STATUS',
+        'SESSION_STATUS',
+        'START',
+        'PAUSE',
+        'RESUME',
+        'STOP',
+        'CLEAR_LOG',
+        'SMART_RESTORE',
+        'SMART_REVIEW_ATTEMPT',
+        'ORCHESTRATOR_PREPARE_DRAFT',
+      ].includes(m?.type)
+    )
+      return;
+    const deny = () =>
+      respond({
+        ok: false,
+        mode: 'stopped',
+        rejected: true,
+        reason: 'Обработка данных остановлена.',
+      });
+    privacy.check().then((allowed) => {
+      if (!allowed || privacyHalted) deny();
+      else handleCommand(m, sender, respond);
+    }, deny);
+    return true;
   });
   globalThis[INSTANCE] = true;
 })();

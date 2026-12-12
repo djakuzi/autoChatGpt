@@ -35,8 +35,30 @@ jobs:
         run: |
           (cd dist && zip -9 -X -D -q -r "$RUNNER_TEMP/auto-continue-dev.zip" .)
           node scripts/size-budget.cjs "$RUNNER_TEMP/auto-continue-dev.zip"
-      - name: Upload verified development package
+      - name: Test ZIP audit rejection cases
+        run: python3 scripts/cws-package-check-test.py
+      - name: Audit exact development ZIP
+        run: |
+          python3 scripts/cws-package-check.py "$RUNNER_TEMP/auto-continue-dev.zip" --revision "$GITHUB_SHA" --report "$RUNNER_TEMP/cws-zip-audit.json"
+      - name: Upload ZIP audit report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cws-zip-audit-report
+          path: ${{ runner.temp }}/cws-zip-audit.json
+          if-no-files-found: ignore
+      - name: Check eligibility of downloadable development package
+        id: downloadable
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          if node scripts/release-privacy-check.cjs; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo 'Draft or unverified privacy configuration: no downloadable package.'
+          fi
+      - name: Upload verified development package
+        if: steps.downloadable.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: auto-continue-dev-${{ github.sha }}

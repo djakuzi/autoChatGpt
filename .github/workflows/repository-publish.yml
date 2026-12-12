@@ -65,10 +65,12 @@ jobs:
         run: |
           npm ci
           npm run verify
+          node scripts/release-privacy-check.cjs
           cd dist
           zip -9 -X -D -q -r "$RUNNER_TEMP/auto-continue.zip" .
           cd ..
           node scripts/size-budget.cjs "$RUNNER_TEMP/auto-continue.zip"
+          python3 scripts/cws-package-check.py "$RUNNER_TEMP/auto-continue.zip" --revision "$(git rev-parse HEAD)" --report "$RUNNER_TEMP/cws-release-zip-audit.json"
       - name: Publish release and deployment links
         if: steps.release.outputs.needed == 'true'
         env:
@@ -79,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "[Открыть документацию](https://djakuzi.github.io/autoChatGpt/docs/) · [Деплой GitHub Pages]($DEPLOY_URL) · [Релизные проверки]($RELEASE_URL)"
+            echo "[Открыть документацию](https://djakuzi.github.io/ChatForgeAI/docs/) · [Деплой GitHub Pages]($DEPLOY_URL) · [Релизные проверки]($RELEASE_URL)"
             echo
             echo "Скачайте auto-continue.zip, распакуйте и загрузите папку через chrome://extensions (режим разработчика)."
             echo
@@ -89,6 +91,6 @@ jobs:
             ' CHANGELOG.md
           } > "$RUNNER_TEMP/release-notes.md"
           gh release create "$VERSION" "$RUNNER_TEMP/auto-continue.zip" \
-            --verify-tag --title "ChatGPT Auto Continue $VERSION" \
+            --verify-tag --title "ChatForge $VERSION" \
             --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           gh release view "$VERSION" --json url,assets

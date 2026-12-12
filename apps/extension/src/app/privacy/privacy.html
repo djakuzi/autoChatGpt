@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Конфиденциальность · ChatForge</title>
+    <link rel="stylesheet" href="ui.css" />
+    <link rel="stylesheet" href="privacy.css" />
+    <script src="privacy.js" defer></script>
+  </head>
+  <body>
+    <main class="privacy-page" aria-labelledby="privacy-title">
+      <header class="privacy-heading">
+        <p>ChatForge</p>
+        <h1 id="privacy-title">Конфиденциальность</h1>
+        <p>Перед использованием расширения ознакомьтесь с обработкой данных.</p>
+      </header>
+      <dl class="privacy-details">
+        <div>
+          <dt>Диалоги</dt>
+          <dd>Расширение читает ответы, обрабатывает промпты и адреса выбранных чатов.</dd>
+        </div>
+        <div>
+          <dt>Локальные данные</dt>
+          <dd>Настройки, профили, история сессий, задачи и результаты хранятся в Chrome.</dd>
+        </div>
+        <div>
+          <dt>Передача</dt>
+          <dd>
+            Сообщения и контекст передаются в ChatGPT. Автоматическая цепочка Orchestrator (Beta)
+            может формировать контекст из предыдущих результатов и передавать его между назначенными
+            чатами. Проверки публичных релизов и CI передают идентификаторы репозитория и ревизии в
+            GitHub API. Экспорт и копирование выполняются по вашему действию.
+          </dd>
+        </div>
+      </dl>
+      <p class="privacy-note">
+        Согласие не запускает автоматизацию и не заменяет разрешения Chrome или условия сторонних
+        сервисов. Отозвать его можно в этом разделе.
+      </p>
+      <p class="privacy-note">
+        Отзыв согласия останавливает обработку, но не удаляет сохранённые данные. Профили, историю,
+        завершённые и отменённые задачи можно удалять в соответствующих разделах. Для полного
+        удаления локальных данных воспользуйтесь удалением расширения в Chrome. Это не удаляет
+        диалоги ChatGPT, экспортированные файлы и содержимое буфера обмена.
+      </p>
+      <a id="privacy-policy" target="_blank" rel="noopener noreferrer" hidden>
+        Политика конфиденциальности
+      </a>
+      <p id="privacy-status" role="status">Проверка состояния…</p>
+      <p id="privacy-draft" class="privacy-note" hidden>
+        Документы готовятся к публикации. Этот экран пока не меняет обработку данных расширением.
+      </p>
+      <p id="privacy-recovery-note" class="privacy-note" hidden>
+        Повторите остановку. Если вкладка не отвечает, закройте её и попробуйте снова. Уже
+        отправленные запросы не отменяются. После нового согласия откройте интерфейс заново и
+        перезагрузите вкладки ChatGPT перед ручным запуском.
+      </p>
+      <p id="privacy-error" role="alert" hidden></p>
+      <div class="privacy-actions">
+        <button id="privacy-decline" class="button button-secondary" type="button" disabled>
+          Отказаться
+        </button>
+        <button id="privacy-accept" class="button button-primary" type="button" disabled>
+          Согласен
+        </button>
+        <button id="privacy-revoke" class="button button-secondary" type="button" hidden disabled>
+          Отозвать согласие
+        </button>
+        <button id="privacy-recover" class="button button-primary" type="button" hidden disabled>
+          Повторить остановку
+        </button>
+        <button id="privacy-refresh" class="button button-secondary" type="button" hidden>
+          Проверить состояние
+        </button>
+      </div>
+    </main>
+  </body>
+</html>

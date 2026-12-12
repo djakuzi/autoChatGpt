@@ -23,6 +23,12 @@ function renderNoticeCenter() {
   );
 }
 
+function clearUiNoticeHistory() {
+  uiNoticeHistory.length = 0;
+  unseenNotices = 0;
+  renderNoticeCenter();
+}
+
 function recordUiNotice(text, tone, context) {
   if (!noticeCenter || !text || tone === 'info') return;
   const time = Date.now();
