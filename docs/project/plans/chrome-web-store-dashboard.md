@@ -1,12 +1,12 @@
 # Chrome Web Store — поля Developer Dashboard
 
-Рабочий лист заполнения, 2026-12-12. Не является разрешением на выпуск или сертификацией. Актуальный публичный бренд — ChatForge; текущая версия исходников — 4.3.0. Заполнять после сверки с окончательным пакетом. Не отправлять на модерацию, пока не закрыты обязательные релизные условия.
+Рабочий лист заполнения, 2026-12-12. Не является разрешением на выпуск или сертификацией. Актуальный публичный бренд — ChatForge AI; версия кандидата — 4.4.0. Заполнять после сверки с окончательным пакетом. Не отправлять на модерацию, пока не закрыты обязательные релизные условия.
 
 ## Store listing
 
 | Поле | Значение |
 | --- | --- |
-| Name | ChatForge (из manifest) |
+| Name | ChatForge AI (из manifest) |
 | Short description | Управление диалогами ChatGPT: продолжение, отслеживание задач и координация нескольких чатов. |
 | Category | Workflow & Planning |
 | Language | Russian |
@@ -21,7 +21,7 @@
 
 ### Detailed description (RU)
 
-ChatForge — независимое расширение для управления рабочими процессами в ChatGPT.
+ChatForge AI — независимое расширение для управления рабочими процессами в ChatGPT.
 
 - Auto Continue: продолжение выбранного диалога с настроенным текстом, задержкой, лимитом итераций и условиями остановки.
 - Smart Task: управление ходом задачи по маркерам в ответах и настройкам пользователя, с ограничениями повторных попыток.
@@ -66,7 +66,7 @@ Privacy policy URL: https://djakuzi.github.io/ChatForgeAI/docs/legal/privacy-pol
 
 ## Test instructions (EN)
 
-ChatForge manages selected ChatGPT conversations. The interface is currently in Russian. It has no separate account. ChatGPT requires its own authorized access. The extension includes Auto Continue, Smart Task, Multi-Chat Manager and AI Orchestrator (Beta). Features can read responses, prepare and send follow-up messages, and transfer selected or dynamically generated context between configured chats. The GitHub integration checks public repository metadata using GET requests.
+ChatForge AI manages selected ChatGPT conversations. The interface is currently in Russian. It has no separate account. ChatGPT requires its own authorized access. The extension includes Auto Continue, Smart Task, Multi-Chat Manager and AI Orchestrator (Beta). Features can read responses, prepare and send follow-up messages, and transfer selected or dynamically generated context between configured chats. The GitHub integration checks public repository metadata using GET requests.
 
 The production review instructions must identify the verified version, explain consent, optional site access, start/stop controls, and all authorized review scenarios, including automated chains. Do not provide fabricated credentials, require access to a private developer repository, or instruct reviewers to bypass authentication, geographical restrictions, rate limits or other safeguards. Actual reviewer test access and permitted end-to-end scenarios have not yet been confirmed.
 
