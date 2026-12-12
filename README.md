@@ -2,7 +2,7 @@
 
 **Независимое расширение Chrome для управления рабочими процессами в ChatGPT**
 
-ChatForge разработан Djakuzi и не является официальным продуктом OpenAI или GitHub.
+ChatForge разработан djakuzi и не является официальным продуктом OpenAI или GitHub.
 
 Chrome · Manifest V3 · JavaScript · Node.js
 
@@ -66,6 +66,8 @@ npm run verify
 [Руководство Multi-Chat Manager](./docs/apps/extension/multiChat/index.md).
 
 ## Документация
+
+[Поддержка](./docs/users/support.md) · [Правовые документы ChatForge](./docs/project/legal/index.md) (не вступили в силу).
 
 Сайт документации собирается из этих же файлов: [стабильная версия](https://djakuzi.github.io/ChatForgeAI/docs/) · [development](https://djakuzi.github.io/ChatForgeAI/docs/development/). Ссылки заработают после настройки и успешной публикации GitHub Pages.
 
