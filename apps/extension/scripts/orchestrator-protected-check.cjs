@@ -413,17 +413,33 @@ module.exports = async function checkProtectedOrchestrator(dist) {
     await browser.close();
     browser = null;
     assert.equal(await launch(), origin);
+    console.log('ORCHESTRATOR_PROTECTED_RESTART worker=true');
     const restartedPrivacy = await browser.newPage();
     await restartedPrivacy.goto(origin + '/privacy.html');
-    const reaccepted = await restartedPrivacy.evaluate(() =>
-      chrome.runtime.sendMessage({
-        type: 'PRIVACY_CONSENT',
-        action: 'decide',
-        decision: 'accepted',
-        version: '0.1',
-        expectedRevision: 4,
-      }),
+    // Wait for the restarted worker to confirm persisted consent before issuing a decision.
+    await restartedPrivacy.waitForFunction(
+      () => document.querySelector('#privacy-status').textContent === 'Согласие отозвано',
     );
+    console.log('ORCHESTRATOR_PROTECTED_RESTART revoked=true');
+    const reaccepted = await restartedPrivacy.evaluate(async () => {
+      let timer;
+      try {
+        return await Promise.race([
+          chrome.runtime.sendMessage({
+            type: 'PRIVACY_CONSENT',
+            action: 'decide',
+            decision: 'accepted',
+            version: '0.1',
+            expectedRevision: 4,
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Error('Restart consent RPC timed out')), 15000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
     assert.equal(reaccepted.ok, true);
     assert.equal(reaccepted.state.revision, 5);
     const restarted = await browser.newPage();

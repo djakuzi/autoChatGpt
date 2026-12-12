@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "ChatForge",
-  "version": "4.3.0",
+  "name": "ChatForge AI",
+  "version": "4.4.0",
   "description": "Управление диалогами ChatGPT: продолжение, отслеживание задач и координация нескольких чатов.",
   "permissions": ["activeTab", "alarms", "scripting", "storage"],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "ChatForge",
+    "default_title": "ChatForge AI",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

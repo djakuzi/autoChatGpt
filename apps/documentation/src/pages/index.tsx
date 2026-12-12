@@ -14,7 +14,7 @@ export default function HomePage() {
   const { siteConfig } = useDocusaurusContext();
 
   return (
-    <Layout title="Документация проекта" description="Руководство пользователя и документация разработчика ChatForge">
+    <Layout title="Документация проекта" description="Руководство пользователя и документация разработчика ChatForge AI">
       <main className={styles.page}>
         <header className={styles.hero}>
           <p className={styles.eyebrow}><span className={styles.brandPoint} /> CHATFORGE AI / DOCUMENTATION</p>
@@ -39,7 +39,7 @@ export default function HomePage() {
         <RecentDocuments baseUrl={siteConfig.baseUrl} className={styles.section} />
 
         <footer className={styles.footer}>
-          <span>ChatForge</span>
+          <span>ChatForge AI</span>
           <span aria-hidden="true">·</span>
           <a href="https://github.com/djakuzi/autoChatGpt">GitHub</a>
         </footer>
