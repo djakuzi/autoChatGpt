@@ -65,6 +65,8 @@ npm run verify
 
 ## Документация
 
+[Поддержка](./docs/users/support.md) · [Правовые документы будущего ChatForge](./docs/project/legal/index.md) (не вступили в силу).
+
 Сайт документации собирается из этих же файлов: [стабильная версия](https://djakuzi.github.io/ChatForgeAI/docs/) · [development](https://djakuzi.github.io/ChatForgeAI/docs/development/). Ссылки заработают после настройки и успешной публикации GitHub Pages.
 
 - [Архитектура и потоки](./docs/apps/extension/architecture/index.md)
