@@ -17,6 +17,23 @@ test('release privacy guard accepts only the expected approved configuration', (
   assert.doesNotThrow(() => verifyReleasePrivacy(source, bundle, policy));
 });
 
+test('release privacy guard accepts formatted multiline calls and rejects wrong URLs', () => {
+  const multiline = source.replace(
+    `registerPrivacyConsentMessages(chrome.runtime, lifecycle, '${url}');`,
+    `registerPrivacyConsentMessages(
+      chrome.runtime,
+      lifecycle,
+      '${url}',
+    );`,
+  );
+  assert.notEqual(multiline, source);
+  assert.doesNotThrow(() => verifyReleasePrivacy(multiline, bundle, policy));
+  assert.throws(() =>
+    verifyReleasePrivacy(multiline.replace(url, 'https://example.invalid/'), bundle, policy),
+  );
+  assert.throws(() => verifyReleasePrivacy(multiline + multiline, bundle, policy));
+});
+
 test('release privacy guard rejects inactive source and bundle, preview, and wrong URLs', () => {
   for (const candidate of [
     source.replace('active: true', 'active: false'),
