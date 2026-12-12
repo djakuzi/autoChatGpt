@@ -1,11 +1,11 @@
 'use strict';
 
-// Publication preparation only. A draft is not consent, and no existing processing is authorized
-// by this module. Activation requires a lifecycle gate covering every data-processing entry point.
+// Strict release candidate: no legacy admission without explicit policy consent.
+// Public distribution is separately gated by release-privacy-check and the approved policy.
 (() => {
   const repository = createPrivacyConsentRepository({
     storage: chrome.storage.local,
-    policy: { version: '0.1', active: false },
+    policy: { version: '1.0', active: true },
   });
   const lifecycle = createPrivacyLifecycle({
     repository,
@@ -13,11 +13,13 @@
     quiesce: () => globalThis.stopPrivacyRuntime(),
     reset: () => globalThis.resetPrivacyRuntime(),
   });
-  // This unpublished branch still exercises legacy UI regressions. Remove draftPreview
-  // before release; it never grants access after a recorded decision or pending stop.
-  globalThis.privacyAdmission = createPrivacyAdmission(lifecycle, { draftPreview: true });
+  globalThis.privacyAdmission = createPrivacyAdmission(lifecycle, { draftPreview: false });
   registerPrivacyAdmissionMessages(chrome.runtime, globalThis.privacyAdmission);
-  registerPrivacyConsentMessages(chrome.runtime, lifecycle, null);
+  registerPrivacyConsentMessages(
+    chrome.runtime,
+    lifecycle,
+    'https://djakuzi.github.io/ChatForgeAI/docs/legal/privacy-policy/',
+  );
   const keys = createVaultKeyRepository(createVaultCrypto());
   globalThis.globalSettingsAccess = createSettingsAccess({
     admission: globalThis.privacyAdmission,
